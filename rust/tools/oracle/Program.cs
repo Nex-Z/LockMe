@@ -1,15 +1,25 @@
 using System.Globalization;
 using System.Text;
 using LockMe;
+using Microsoft.VisualBasic.FileIO;
 
-if (args.Length != 1)
+bool replay = args is [_, "--replay"];
+if (!replay && args.Length != 1)
 {
-    Console.Error.WriteLine("Usage: Oracle <output.tsv>");
+    Console.Error.WriteLine("Usage: Oracle <output.tsv> [--replay]");
     return 2;
 }
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-using var file = File.Open(args[0], FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+// Only the test harness opts into history and provides an empty temporary file.
+if (replay && (Path.GetDirectoryName(Path.GetFullPath(args[0])) != Path.TrimEndingDirectorySeparator(Path.GetTempPath())
+    || !Path.GetFileName(args[0]).StartsWith("lockme-parity-", StringComparison.Ordinal)
+    || !File.Exists(args[0]) || File.GetAttributes(args[0]).HasFlag(FileAttributes.ReparsePoint)))
+{
+    Console.Error.WriteLine("Replay requires the parity test's temporary file.");
+    return 2;
+}
+using var file = File.Open(args[0], replay ? FileMode.Open : FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
 if (file.Length != 0)
 {
     Console.Error.WriteLine("Refusing to overwrite a nonempty file.");
@@ -22,17 +32,81 @@ void Row(params object?[] values) => writer.WriteLine(string.Join('\t', values.S
     null => "-", true => "1", false => "0", _ => v.ToString()
 })));
 
-void Run(string name, string mode, Policy policy, IEnumerable<Step> trace)
+Presence Reset(string name, string mode, Policy policy)
 {
-    var p = mode == "locked" ? Presence.LockedReplay(policy) : new Presence(policy, mode == "passive");
     Row("reset", name, mode, policy.LeaveSeconds, policy.Threshold, policy.WindowSeconds,
         policy.Hits, policy.UnlockSeconds, policy.WeakThreshold);
+    return mode == "locked" ? Presence.LockedReplay(policy) : new Presence(policy, mode == "passive");
+}
+
+// Historical rows retain 100 ns precision, always relative to the start of each run.
+long TimeCode(DateTimeOffset t) => replay ? (t - DateTimeOffset.UnixEpoch).Ticks : t.ToUnixTimeMilliseconds();
+
+void Feed(Presence p, DateTimeOffset time, int? dbm = null, bool? probe = null)
+{
+    p.Advance(time, dbm, probe);
+    Row("step", TimeCode(time), dbm, probe, p.State, p.Locked, p.Filtered, p.WeakCount, p.WeakSpanSeconds,
+        p.WeakLock, p.StrongCount, p.HasSuccess, p.HasFailure, p.LeaveRemaining, p.ReturnRemaining,
+        p.UnlockRemaining, p.NextDeadline is { } due ? TimeCode(due) : null, p.CanRetune);
+}
+
+void Run(string name, string mode, Policy policy, IEnumerable<Step> trace)
+{
+    var p = Reset(name, mode, policy);
     foreach (var (ms, dbm, probe) in trace)
+        Feed(p, DateTimeOffset.FromUnixTimeMilliseconds(ms), dbm, probe);
+}
+
+if (replay)
+{
+    try
     {
-        p.Advance(DateTimeOffset.FromUnixTimeMilliseconds(ms), dbm, probe);
-        Row("step", ms, dbm, probe, p.State, p.Locked, p.Filtered, p.WeakCount, p.WeakSpanSeconds,
-            p.WeakLock, p.StrongCount, p.HasSuccess, p.HasFailure, p.LeaveRemaining, p.ReturnRemaining,
-            p.UnlockRemaining, p.NextDeadline?.ToUnixTimeMilliseconds(), p.CanRetune);
+        string path = Environment.GetEnvironmentVariable("LOCKME_REPLAY") ?? "";
+        if (!Path.IsPathFullyQualified(path) || !path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
+            throw new InvalidDataException();
+        // Match PresenceTests.Replay's passive mode. RSSI was already sampled
+        // by the recorder. Other events advance the clock but cannot add hits.
+        using var input = new TextFieldParser(path);
+        input.SetDelimiters(",");
+        var header = input.ReadFields() ?? throw new InvalidDataException();
+        int clock = Array.IndexOf(header, "本地时间"), kind = Array.IndexOf(header, "事件");
+        int signal = Array.IndexOf(header, "BLE信号_dBm");
+        if (clock < 0 || kind < 0 || signal < 0) throw new InvalidDataException();
+        Presence? detector = null;
+        DateTimeOffset start = default;
+        int count = 0;
+        while (!input.EndOfData)
+        {
+            var row = input.ReadFields();
+            if (row == null || row.Length != header.Length) throw new InvalidDataException();
+            var stamp = DateTimeOffset.Parse(row[clock], CultureInfo.InvariantCulture);
+            if (row[kind] == "开始检测")
+            {
+                detector = Reset("history", "passive", new());
+                start = stamp;
+            }
+            if (detector == null || stamp < start) continue;
+            var time = DateTimeOffset.UnixEpoch + (stamp - start);
+            while (detector.NextDeadline is { } due && due < time) Feed(detector, due);
+            int? raw = null;
+            if (row[kind] == "BLE 广播")
+            {
+                raw = int.Parse(row[signal], CultureInfo.InvariantCulture);
+                if (raw is < -126 or > 20) throw new InvalidDataException();
+                count++;
+            }
+            Feed(detector, time, raw);
+            if (row[kind] == "停止检测") detector = null;
+        }
+        if (count == 0) throw new InvalidDataException();
+        return 0;
+    }
+    catch (Exception)
+    {
+        // Parser errors can include file paths, timestamps or raw CSV values.
+        Console.Error.WriteLine("Cannot replay this local LockMe CSV. Check its path, columns and BLE samples.");
+        return 1;
     }
 }
 

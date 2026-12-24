@@ -1,0 +1,227 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
+
+mod chart;
+mod demo;
+mod ui;
+
+use gpui::{
+    App, AppContext, Application, Bounds, Context, Timer, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
+};
+use serde::Deserialize;
+use std::{
+    io::{self, BufRead, Write},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Deserialize, Default, PartialEq)]
+struct Snapshot {
+    device: String,
+    devices: Vec<String>,
+    selected: i32,
+    phase: String,
+    status: String,
+    raw: Option<i16>,
+    filtered: Option<i16>,
+    samples: u64,
+    near: i16,
+    weak: i16,
+    leaves: u64,
+    returns: u64,
+    paused: bool,
+    #[serde(default = "monitoring_default")]
+    monitoring: bool,
+    learning: bool,
+    learn_status: String,
+    desk_count: u64,
+    away_count: u64,
+    #[serde(default)]
+    near_count: u64,
+    mark: String,
+    can_undo: bool,
+    history: Vec<(u64, i16, i16)>,
+    events: Vec<String>,
+}
+
+fn monitoring_default() -> bool {
+    true // Legacy hosts did not send this field.
+}
+
+struct Panel {
+    state: Snapshot,
+    demo: bool,
+}
+
+impl Snapshot {
+    fn can_mark(&self) -> bool {
+        self.selected >= 0
+            && self.monitoring
+            && self.learning
+            && !self.paused
+            && self.mark.is_empty()
+    }
+
+    fn waiting(message: &str) -> Self {
+        Self {
+            selected: -1,
+            phase: "待检测".into(),
+            status: message.into(),
+            near: -65,
+            weak: -80,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+struct Mailbox {
+    latest: Option<Snapshot>,
+    closed: bool,
+    invalid: bool,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn read_host() -> Arc<Mutex<Mailbox>> {
+    let slot = Arc::new(Mutex::new(Mailbox::default()));
+    let writer = slot.clone();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            // Keep only the latest complete snapshot even when rendering is blocked.
+            let value = serde_json::from_str::<Snapshot>(line.trim_start_matches('\u{feff}'));
+            let mut queue = writer.lock().unwrap();
+            queue.invalid = value.is_err();
+            queue.latest = value.ok();
+        }
+        writer.lock().unwrap().closed = true;
+    });
+    slot
+}
+
+impl Panel {
+    fn new(cx: &mut Context<Self>, demo: bool) -> Self {
+        let input = (!demo).then(read_host);
+        cx.spawn(async move |this, cx| {
+            let mut ticks = 0u8;
+            loop {
+                Timer::after(Duration::from_millis(250)).await;
+                if let Some(input) = &input {
+                    let msg = std::mem::take(&mut *input.lock().unwrap());
+                    if msg.closed {
+                        let _ = cx.update(|cx| cx.quit());
+                        break;
+                    }
+                    if msg.latest.is_none() && !msg.invalid {
+                        continue;
+                    }
+                    if this
+                        .update(cx, |panel, cx| {
+                            let latest = msg.latest.unwrap_or_else(|| {
+                                Snapshot::waiting("数据格式不兼容，请检查两个组件的版本")
+                            });
+                            // A live chart scrolls with time. A paused or empty panel
+                            // only needs repainting when the displayed values change.
+                            if latest != panel.state
+                                || (!latest.paused && !latest.history.is_empty())
+                            {
+                                panel.state = latest;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                } else {
+                    ticks = (ticks + 1) % 4;
+                    if ticks == 0
+                        && this
+                            .update(cx, |panel, cx| {
+                                if !panel.state.paused {
+                                    panel.state.demo_sample(now_ms());
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+        Self {
+            state: if demo {
+                Snapshot::demo()
+            } else {
+                Snapshot::waiting("等待后台数据")
+            },
+            demo,
+        }
+    }
+
+    fn send(&mut self, command: &str, cx: &mut Context<Self>) {
+        if matches!(command, "away" | "near") && !self.state.can_mark() {
+            return;
+        }
+        if self.demo {
+            self.state.demo_action(command);
+            cx.notify();
+            return;
+        }
+        let mut output = io::stdout().lock();
+        if writeln!(output, "{command}")
+            .and_then(|()| output.flush())
+            .is_err()
+        {
+            cx.quit();
+        }
+    }
+}
+
+fn main() {
+    let demo = std::env::args().any(|s| s == "--demo");
+    Application::new().run(move |cx: &mut App| {
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let mut initial = size(px(1030.), px(680.));
+        let minimum = size(px(760.), px(420.));
+        if let Some(display) = cx.primary_display() {
+            let area = display.bounds().size;
+            initial.width = initial.width.min(area.width - px(28.)).max(minimum.width);
+            initial.height = initial
+                .height
+                .min(area.height - px(100.))
+                .max(minimum.height);
+        }
+        let bounds = Bounds::centered(None, initial, cx);
+        let title = if demo {
+            "LockMe · 演示数据"
+        } else {
+            "LockMe · 蓝牙模拟面板"
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            window_min_size: Some(minimum),
+            ..Default::default()
+        };
+        cx.open_window(options, move |_, cx| cx.new(|cx| Panel::new(cx, demo)))
+            .expect("Unable to create panel window");
+        cx.activate(true);
+    });
+}

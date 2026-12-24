@@ -3,6 +3,7 @@
 //! platform dependencies or authority to decide Windows authentication.
 
 mod evidence;
+pub mod learning;
 mod presence;
 
 use std::time::Duration;
