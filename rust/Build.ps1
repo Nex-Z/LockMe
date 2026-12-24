@@ -7,7 +7,9 @@ $target = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'target'))
 $release = Join-Path $target 'release'
 $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
 $destination = Join-Path $dist 'rust'
-$archive = Join-Path $dist 'LockMe-Rust-v0.10.0-win-x64.zip'
+$version = (& cargo metadata --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') --offline --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'lockme-host' | Select-Object -ExpandProperty version
+if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+([-a-z0-9.]+)?$') { throw 'Invalid host version.' }
+$archive = Join-Path $dist "LockMe-Rust-v$version-win-x64.zip"
 $panel = Join-Path $env:LOCALAPPDATA 'LockMe\BuildCache\gpui-target\release\lockme-panel.exe'
 $bundle = [ordered]@{
     'lockme-host.exe' = Join-Path $release 'lockme-host.exe'
@@ -79,6 +81,8 @@ try {
     finally {
         $zip.Dispose()
     }
+    $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$archive.sha256" -Encoding ascii -Value "$digest  $([IO.Path]::GetFileName($archive))"
     Get-FileHash -LiteralPath ($files + $archive) -Algorithm SHA256 | Format-Table -AutoSize
 }
 finally {

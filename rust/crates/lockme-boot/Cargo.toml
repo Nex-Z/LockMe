@@ -1,6 +1,6 @@
 [package]
 name = "lockme-boot"
-version = "0.10.0"
+version.workspace = true
 edition.workspace = true
 publish.workspace = true
 

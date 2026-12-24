@@ -4,6 +4,7 @@ exclude = ["panel"]
 resolver = "3"
 
 [workspace.package]
+version = "0.11.0-beta.1"
 edition = "2024"
 publish = false
 

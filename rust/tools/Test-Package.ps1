@@ -18,7 +18,10 @@ $rust = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $rust 'target\release'
 $dist = Join-Path (Split-Path -Parent $rust) 'dist'
 $folder = Join-Path $dist 'rust'
-$archive = Join-Path $dist 'LockMe-Rust-v0.10.0-win-x64.zip'
+$version = (Get-Item -LiteralPath (Join-Path $folder 'lockme-host.exe')).VersionInfo.ProductVersion
+if ($version -notmatch '^\d+\.\d+\.\d+([-a-z0-9.]+)?$') { throw 'Missing version resource in host.' }
+if ($version -ne (Get-Item -LiteralPath (Join-Path $folder 'lockme-panel.exe')).VersionInfo.ProductVersion) { throw 'Host and panel versions differ.' }
+$archive = Join-Path $dist "LockMe-Rust-v$version-win-x64.zip"
 $expected = @('lockme-host.exe', 'lockme-panel.exe', 'GUIDE.md', 'Compare.ps1')
 
 function Get-PackageFile([string]$Path) {
@@ -57,7 +60,13 @@ $names = @(Get-ChildItem -LiteralPath $folder -Force | ForEach-Object { $_.Name 
 if ($names.Count -ne $expected.Count -or (Compare-Object $expected $names -CaseSensitive)) {
     throw 'Unexpected release directory contents.'
 }
-$zip = [IO.Compression.ZipFile]::OpenRead((Get-PackageFile $archive).FullName)
+$bundle = Get-PackageFile $archive
+$digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+if ((Get-Content -LiteralPath (Get-PackageFile "$archive.sha256").FullName -Raw).Trim() -cne "$digest  $($bundle.Name)") {
+    throw 'SHA-256 digest does not match this release archive.'
+}
+Write-Output "Verified $version ZIP SHA-256 $digest"
+$zip = [IO.Compression.ZipFile]::OpenRead($bundle.FullName)
 try {
     $names = @($zip.Entries | ForEach-Object { $_.FullName })
     if ($names.Count -ne $expected.Count -or (Compare-Object $expected $names -CaseSensitive)) {
