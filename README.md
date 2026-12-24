@@ -1,5 +1,7 @@
 # LockMe
 
+> 当前是 [Rust 迁移开发分支](rust/README.md)。首个可运行目标是离线信号判定。下文介绍 [v0.8.1 桌面版](https://github.com/Nex-Z/LockMe/tree/v0.8.1)。
+
 **用已配对手机的蓝牙信号，让 Windows 在你离开时自动锁屏。** 无需手机端 App。可以先在模拟模式观察信号和误判，再决定是否启用真实锁屏。
 
 Windows 11 x64 · .NET 10 / WPF · C++ · v0.8.1
