@@ -1,0 +1,135 @@
+<Window x:Class="LockMe.ModeWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="LockMe · 锁屏与解锁" Icon="LockMe.ico"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize" Width="620" SizeToContent="Height"
+ MaxHeight="{Binding Height, Source={x:Static SystemParameters.WorkArea}}"
+ MaxWidth="{Binding Width, Source={x:Static SystemParameters.WorkArea}}"
+ UseLayoutRounding="True" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="{StaticResource Ink}">
+ <Window.Resources>
+  <Style x:Key="Option" TargetType="RadioButton">
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="Padding" Value="9,0,0,0"/>
+   <Setter Property="FontSize" Value="14"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+   <Style.Triggers>
+    <Trigger Property="IsChecked" Value="True"><Setter Property="Foreground" Value="{StaticResource Blue}"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False">
+     <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+     <Setter Property="Cursor" Value="Arrow"/>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+  <Style x:Key="Note" TargetType="TextBlock" BasedOn="{StaticResource Help}">
+   <Setter Property="TextWrapping" Value="Wrap"/>
+   <Setter Property="LineHeight" Value="19"/>
+   <Setter Property="TextTrimming" Value="None"/>
+  </Style>
+  <Style x:Key="ReturnOption" TargetType="RadioButton" BasedOn="{StaticResource Option}">
+   <Setter Property="FontSize" Value="13"/>
+   <Setter Property="Margin" Value="0,5"/>
+   <Setter Property="GroupName" Value="Return"/>
+   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+   <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+  </Style>
+  <Style x:Key="Description" TargetType="TextBlock" BasedOn="{StaticResource Note}">
+   <Setter Property="FontWeight" Value="Normal"/>
+  </Style>
+ </Window.Resources>
+ <Border Background="White" Padding="22,16">
+  <Grid>
+   <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition/>
+    <RowDefinition Height="Auto"/>
+   </Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,13">
+    <Border DockPanel.Dock="Right" Background="#F1F5F9" CornerRadius="6" Padding="10,4">
+     <StackPanel Orientation="Horizontal">
+      <TextBlock Style="{StaticResource Icon}" FontSize="14" Text="&#xE702;" Foreground="#576B87"/>
+      <TextBlock x:Name="DeviceName" Margin="7,0,0,0" MaxWidth="245" Foreground="#485D78"
+                 TextTrimming="CharacterEllipsis"/>
+     </StackPanel>
+    </Border>
+    <TextBlock FontSize="19" FontWeight="SemiBold" Text="锁屏与解锁"/>
+   </DockPanel>
+
+   <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                 AutomationProperties.Name="锁屏方式、返回方式与登录组件">
+    <StackPanel>
+     <Border x:Name="PreviewCard" Style="{StaticResource Panel}" Padding="15,12" Margin="0,0,0,10">
+      <DockPanel>
+       <RadioButton x:Name="Preview" Style="{StaticResource Option}" GroupName="Action" Content="仅模拟" IsChecked="True"/>
+       <TextBlock Style="{StaticResource Note}" Margin="16,0,0,0" Text="记录预计锁屏和解锁时间，保留自动学习，不操作 Windows。"/>
+      </DockPanel>
+     </Border>
+     <Border x:Name="RealCard" Style="{StaticResource Panel}" Padding="15,12">
+      <StackPanel>
+       <RadioButton x:Name="Real" Style="{StaticResource Option}" GroupName="Action" Content="离开时锁定 Windows"/>
+       <TextBlock x:Name="Condition" Style="{StaticResource Note}" Margin="23,4,0,0"/>
+       <TextBlock x:Name="Availability" Style="{StaticResource Note}" Foreground="#9A4E05"
+                  Margin="23,4,0,0" Visibility="Collapsed"/>
+       <Border Margin="23,10,0,0" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,6,0,0">
+        <StackPanel IsEnabled="{Binding IsChecked, ElementName=Real}">
+         <RadioButton x:Name="Manual" Style="{StaticResource ReturnOption}" IsChecked="True"
+                      AutomationProperties.Name="手动登录">
+          <DockPanel>
+           <TextBlock Width="105" VerticalAlignment="Center" Text="手动登录"/>
+           <TextBlock Style="{StaticResource Description}" Text="自行使用 PIN、密码或 Windows Hello 解锁。"/>
+          </DockPanel>
+         </RadioButton>
+         <RadioButton x:Name="Active" Style="{StaticResource ReturnOption}" AutomationProperties.Name="主动解锁">
+          <DockPanel>
+           <TextBlock Width="105" VerticalAlignment="Center" Text="主动解锁"/>
+           <TextBlock Style="{StaticResource Description}" Text="确认设备靠近就尝试解锁，无需手动亮屏。"/>
+          </DockPanel>
+         </RadioButton>
+         <RadioButton x:Name="OnWake" Style="{StaticResource ReturnOption}" AutomationProperties.Name="亮屏解锁">
+          <DockPanel>
+           <TextBlock Width="105" VerticalAlignment="Center" Text="亮屏解锁"/>
+           <TextBlock Style="{StaticResource Description}" Text="屏幕一直亮着时，设备返回就尝试解锁。熄屏后等你手动亮屏再确认。"/>
+          </DockPanel>
+         </RadioButton>
+        </StackPanel>
+       </Border>
+       <TextBlock x:Name="WakeHint" Style="{StaticResource Note}" Margin="23,1,0,0" Visibility="Collapsed"
+                  Foreground="#9A4E05" Text="无法监听本机屏幕状态，亮屏解锁不可用。"/>
+      </StackPanel>
+     </Border>
+
+     <Border CornerRadius="9" Background="#F1F6FD" Padding="15,12" Margin="0,12,0,0">
+      <StackPanel>
+       <DockPanel>
+        <Button x:Name="InstallButton" DockPanel.Dock="Right" Click="Manage" VerticalAlignment="Center"
+                Foreground="{StaticResource Blue}" Margin="10,0,0,0"/>
+        <StackPanel>
+         <TextBlock x:Name="ComponentStatus" FontWeight="SemiBold" Foreground="#244A85"/>
+         <TextBlock x:Name="AccountStatus" Style="{StaticResource Note}" Margin="0,3,0,0"/>
+        </StackPanel>
+       </DockPanel>
+       <TextBlock x:Name="ComponentHint" Style="{StaticResource Note}" Margin="0,5,0,0"/>
+       <TextBlock Style="{StaticResource Note}" Margin="0,5,0,0"
+                  Text="长期使用可在主窗口点「一次授权」。临时授权仅用于当前一轮。两种授权均需要账户密码，PIN 不适用。"/>
+      </StackPanel>
+     </Border>
+
+     <Border CornerRadius="9" Background="#FFF5E3" Padding="15,10" Margin="0,10,0,0">
+      <StackPanel>
+       <TextBlock Style="{StaticResource Note}" Foreground="#824714" FontWeight="SemiBold"
+                  Text="蓝牙无法验证本人。手机留在桌边、隔墙仍有信号或他人操作电脑，都可能导致误解锁。"/>
+       <TextBlock Style="{StaticResource Note}" Foreground="#824714" Margin="0,2,0,0"
+                  Text="仅在 LockMe 发起锁屏且 Windows 确认后尝试一次。手动锁屏后请自行登录。"/>
+      </StackPanel>
+     </Border>
+    </StackPanel>
+   </ScrollViewer>
+
+   <DockPanel Grid.Row="2" Margin="0,14,0,0">
+    <Button x:Name="ApplyButton" DockPanel.Dock="Right" Click="Apply" Foreground="White"
+            Background="{StaticResource Blue}" BorderThickness="0" Content="应用模式" MinWidth="100"/>
+    <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" Width="70" Margin="0,0,10,0"/>
+    <TextBlock Text="按设备记住模式，长期授权可自动恢复" Style="{StaticResource Help}"/>
+   </DockPanel>
+  </Grid>
+ </Border>
+</Window>

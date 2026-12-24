@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
+    <WindowsSdkPackageVersion>10.0.22000.57</WindowsSdkPackageVersion>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>LockMe</AssemblyName>
+    <RootNamespace>LockMe</RootNamespace>
+    <Product>LockMe 蓝牙在场检测</Product>
+    <Version>0.8.1</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>LockMe.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms"/>
+    <Content Include="../boot/bin/publish/LockMe.Boot.exe" Link="boot/LockMe.Boot.exe"
+             Condition="Exists('../boot/bin/publish/LockMe.Boot.exe')" ExcludeFromSingleFile="true"
+             CopyToPublishDirectory="Always"/>
+    <Resource Include="LockMe.ico" />
+    <EmbeddedResource Include="../native/obj/LockMe.SignIn.dll" LogicalName="LockMe.SignIn.dll"
+                      Condition="Exists('../native/obj/LockMe.SignIn.dll')" />
+    <EmbeddedResource Include="../native/obj/LockMe.Enrolled.dll" LogicalName="LockMe.Enrolled.dll"
+                      Condition="Exists('../native/obj/LockMe.Enrolled.dll')" />
+    <InternalsVisibleTo Include="LockMe.Tests"/>
+  </ItemGroup>
+  <Target Name="BootDigest" BeforeTargets="GetAssemblyAttributes"
+          Condition="Exists('../boot/bin/publish/LockMe.Boot.exe')">
+    <GetFileHash Files="../boot/bin/publish/LockMe.Boot.exe" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="BootBinary"/>
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="BootSHA256" Value="%(BootBinary.FileHash)"/>
+    </ItemGroup>
+  </Target>
+</Project>

@@ -1,0 +1,88 @@
+<Window x:Class="LockMe.ConsentWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="LockMe · 本轮自动解锁授权" Icon="LockMe.ico"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize" Width="558" SizeToContent="Height"
+ MaxHeight="{Binding Height, Source={x:Static SystemParameters.WorkArea}}"
+ MaxWidth="{Binding Width, Source={x:Static SystemParameters.WorkArea}}"
+ UseLayoutRounding="True" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="{StaticResource Ink}">
+ <Window.Resources>
+  <Style x:Key="Note" TargetType="TextBlock" BasedOn="{StaticResource Help}">
+   <Setter Property="TextWrapping" Value="Wrap"/>
+   <Setter Property="TextTrimming" Value="None"/>
+   <Setter Property="LineHeight" Value="19"/>
+  </Style>
+ </Window.Resources>
+ <Border Background="White" Padding="22,18">
+  <Grid>
+   <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition/>
+    <RowDefinition Height="Auto"/>
+   </Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,14">
+    <Border DockPanel.Dock="Right" Background="#FFF3DD" CornerRadius="6" Padding="9,4" VerticalAlignment="Center">
+     <TextBlock Foreground="#955009" FontSize="12" Text="实验性功能"/>
+    </Border>
+    <TextBlock FontSize="19" FontWeight="Bold" Text="LockMe" Foreground="{StaticResource Blue}" VerticalAlignment="Center"/>
+    <TextBlock x:Name="Caption" FontSize="17" FontWeight="SemiBold" Text="本轮自动解锁授权" Margin="12,0,0,0" VerticalAlignment="Center"/>
+   </DockPanel>
+   <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                 AutomationProperties.Name="LockMe 授权范围与风险">
+    <StackPanel>
+     <Border CornerRadius="9" Background="#F1F6FD" Padding="14,11">
+      <Grid>
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="1.3*"/>
+        <ColumnDefinition/>
+        <ColumnDefinition/>
+       </Grid.ColumnDefinitions>
+       <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+       <TextBlock Style="{StaticResource Help}" Text="绑定设备"/>
+       <TextBlock Style="{StaticResource Help}" Grid.Column="1" Text="当前账户"/>
+       <TextBlock Style="{StaticResource Help}" Grid.Column="2" Text="解锁方式"/>
+       <TextBlock x:Name="DeviceName" Grid.Row="1" Margin="0,4,12,0" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+       <TextBlock x:Name="AccountType" Grid.Row="1" Grid.Column="1" Margin="0,4,6,0" FontWeight="SemiBold"/>
+       <TextBlock x:Name="ModeName" Grid.Row="1" Grid.Column="2" Margin="0,4,0,0" FontWeight="SemiBold"
+                  Foreground="#244A85"/>
+      </Grid>
+     </Border>
+     <TextBlock x:Name="ModeDetail" Style="{StaticResource Note}" Margin="0,9,0,0" Foreground="#425A79"/>
+     <StackPanel x:Name="PersistentOptions" Visibility="Collapsed">
+      <CheckBox x:Name="SignInAtBoot" Margin="0,12,0,0" Cursor="Hand" Padding="7,0,0,0" VerticalContentAlignment="Center"
+                FontWeight="SemiBold" Content="手机在附近时，开机自动登录此账户"/>
+      <TextBlock x:Name="BootDetail" Margin="22,4,0,0" Style="{StaticResource Note}"/>
+     </StackPanel>
+     <Border CornerRadius="9" Background="#FFF5E3" Padding="14,10" Margin="0,12,0,0">
+      <StackPanel>
+       <TextBlock Style="{StaticResource Note}" Foreground="#824714" FontWeight="SemiBold"
+                  Text="蓝牙无法验证本人。手机留在桌边、隔墙仍有信号或他人操作电脑，都可能导致误解锁。"/>
+       <TextBlock Style="{StaticResource Note}" Foreground="#824714" Margin="0,4,0,0"
+                  Text="请保留原有 PIN 或密码。若自动验证失败，请手动登录 Windows。"/>
+      </StackPanel>
+     </Border>
+     <TextBlock Margin="0,14,0,0" FontWeight="SemiBold" Text="LockMe 如何使用你的密码"/>
+     <TextBlock x:Name="Usage" Style="{StaticResource Note}" Margin="0,5,0,0"
+                Text="此授权由 LockMe 请求。输入的密码只在本机进程内供本轮自动解锁使用，停止检测时释放。LockMe 不将密码写入文件或日志，也不会上传密码。"/>
+     <TextBlock x:Name="Unavailable" Margin="0,8,0,0" Style="{StaticResource Note}" Foreground="#9A4E05" Visibility="Collapsed"/>
+     <Label Target="{Binding ElementName=Authorization}" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+            Padding="0" Margin="0,14,0,7" Content="当前 Windows 账户密码"/>
+     <PasswordBox x:Name="Authorization" MaxLength="80" Height="36" Padding="9,0" PasswordChanged="InputChanged"
+                  VerticalContentAlignment="Center" FontSize="15" BorderBrush="#AABED9"
+                  AutomationProperties.Name="仅供 LockMe 本轮使用的 Windows 账户密码"/>
+     <TextBlock Style="{StaticResource Note}" Margin="0,4,0,0" Text="此处需要账户密码，不支持 Windows Hello PIN。"/>
+     <CheckBox x:Name="Confirm" Margin="0,14,0,4" Cursor="Hand" Padding="7,0,0,0" VerticalContentAlignment="Center"
+               Checked="InputChanged" Unchecked="InputChanged">
+      <TextBlock x:Name="ConsentText" TextWrapping="Wrap" Text="我已了解误解锁风险，同意 LockMe 仅在本轮使用我的账户密码。"/>
+     </CheckBox>
+    </StackPanel>
+   </ScrollViewer>
+   <Border Grid.Row="2" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,10,0,0">
+    <DockPanel>
+     <Button DockPanel.Dock="Right" x:Name="ApproveButton" Click="Approve" IsEnabled="False" Content="授权本轮解锁"
+             Background="{StaticResource Blue}" Foreground="White" BorderThickness="0" Padding="16,0"/>
+     <Button DockPanel.Dock="Right" x:Name="CancelButton" IsCancel="True" IsDefault="True" Content="取消" Margin="0,0,10,0" Width="74"/>
+     <TextBlock x:Name="CancelHint" Style="{StaticResource Help}" Text="取消后不会启动本轮检测"/>
+    </DockPanel>
+   </Border>
+  </Grid>
+ </Border>
+</Window>

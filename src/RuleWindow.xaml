@@ -1,0 +1,154 @@
+<Window x:Class="LockMe.RuleWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="LockMe · 判定参数" Icon="LockMe.ico"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize" Width="516" SizeToContent="Height" MaxHeight="680"
+ UseLayoutRounding="True" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="{StaticResource Ink}">
+ <Window.Resources>
+  <Style x:Key="Rail" TargetType="RepeatButton">
+   <Setter Property="Focusable" Value="False"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="RepeatButton">
+      <Grid Background="Transparent">
+       <Border Background="{TemplateBinding Background}" Height="4" CornerRadius="2"/>
+      </Grid>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="Slider">
+   <Setter Property="IsSnapToTickEnabled" Value="True"/>
+   <Setter Property="IsMoveToPointEnabled" Value="True"/>
+   <Setter Property="TickFrequency" Value="1"/>
+   <Setter Property="Margin" Value="0,2,0,1"/>
+   <Setter Property="Height" Value="24"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Slider">
+      <Track x:Name="PART_Track">
+       <Track.DecreaseRepeatButton>
+        <RepeatButton Style="{StaticResource Rail}" Background="{StaticResource Blue}" Command="Slider.DecreaseLarge"/>
+       </Track.DecreaseRepeatButton>
+       <Track.Thumb>
+        <Thumb Width="16">
+         <Thumb.Template>
+          <ControlTemplate TargetType="Thumb">
+           <Grid Background="Transparent">
+            <Ellipse x:Name="Knob" Height="16" Fill="White" Stroke="{StaticResource Blue}" StrokeThickness="3"/>
+           </Grid>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Knob" Property="Fill" Value="#DAE8FF"/></Trigger>
+            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Knob" Property="Fill" Value="{StaticResource Blue}"/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Thumb.Template>
+        </Thumb>
+       </Track.Thumb>
+       <Track.IncreaseRepeatButton>
+        <RepeatButton Style="{StaticResource Rail}" Background="{StaticResource Line}" Command="Slider.IncreaseLarge"/>
+       </Track.IncreaseRepeatButton>
+      </Track>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="Number" TargetType="TextBlock">
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Foreground" Value="{StaticResource Blue}"/>
+   <Setter Property="HorizontalAlignment" Value="Right"/>
+  </Style>
+  <Style x:Key="Explanation" TargetType="TextBlock" BasedOn="{StaticResource Help}">
+   <Setter Property="TextWrapping" Value="Wrap"/>
+   <Setter Property="TextTrimming" Value="None"/>
+   <Setter Property="LineHeight" Value="19"/>
+  </Style>
+ </Window.Resources>
+ <Border Background="White" Padding="24,18">
+  <Grid>
+   <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <StackPanel>
+     <DockPanel>
+      <Border DockPanel.Dock="Right" Background="#EFF5FF" CornerRadius="6" Padding="9,3">
+       <TextBlock FontSize="12" Foreground="#2453AD" VerticalAlignment="Center" Text="当前设备"/>
+      </Border>
+      <TextBlock FontWeight="SemiBold" FontSize="19" Text="判定参数"/>
+     </DockPanel>
+     <TextBlock Style="{StaticResource Explanation}" Margin="0,3,0,17"
+        Text="下轮检测生效。真实锁屏模式下，设备返回后仍需 Windows 验证。"/>
+
+     <Grid>
+      <TextBlock Style="{StaticResource Title}" Text="离开锁屏灵敏度"/>
+      <TextBlock x:Name="WeakThresholdLabel" Style="{StaticResource Number}" FontSize="15"/>
+     </Grid>
+     <Slider x:Name="WeakThreshold" Minimum="-100" Maximum="-50" AutomationProperties.Name="离开锁屏灵敏度，单位 dBm"/>
+     <Grid Margin="0,0,0,16">
+      <TextBlock Style="{StaticResource Help}" Text="信号更弱 · 走远些才锁屏"/>
+      <TextBlock Style="{StaticResource Help}" HorizontalAlignment="Right" Text="信号更强 · 离得近也容易锁屏"/>
+     </Grid>
+     <Grid>
+      <TextBlock Style="{StaticResource Title}" Text="返回灵敏度"/>
+      <TextBlock x:Name="ThresholdLabel" Style="{StaticResource Number}" FontSize="15"/>
+     </Grid>
+     <Slider x:Name="Threshold" Minimum="-95" Maximum="-40" AutomationProperties.Name="返回灵敏度，单位 dBm"/>
+     <Grid>
+      <TextBlock Style="{StaticResource Help}" Text="信号更弱 · 较远就能判定返回"/>
+      <TextBlock Style="{StaticResource Help}" HorizontalAlignment="Right" Text="信号更强 · 走近些才判定返回"/>
+     </Grid>
+     <TextBlock x:Name="GapHint" Style="{StaticResource Explanation}" Margin="0,10,0,0"/>
+     <Border Height="1" Background="{StaticResource Line}" Margin="0,13,0,14"/>
+
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="28"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <StackPanel>
+       <Grid><TextBlock Text="无信号锁屏延时"/><TextBlock x:Name="LeaveLabel" Style="{StaticResource Number}"/></Grid>
+       <Slider x:Name="Leave" Minimum="5" Maximum="60" AutomationProperties.Name="无信号锁屏延时，单位秒"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2">
+       <Grid><TextBlock Text="返回确认延时"/><TextBlock x:Name="HoldLabel" Style="{StaticResource Number}"/></Grid>
+       <Slider x:Name="Hold" Minimum="0" Maximum="5" AutomationProperties.Name="返回确认延时，单位秒"/>
+      </StackPanel>
+     </Grid>
+     <Border CornerRadius="8" Background="#F1F6FD" Padding="12,9" Margin="0,9,0,13">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/></Grid.ColumnDefinitions>
+       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+       <TextBlock Style="{StaticResource Explanation}" FontWeight="SemiBold" Foreground="#244A85" Text="锁屏"/>
+       <TextBlock x:Name="LeaveHint" Grid.Column="1" Style="{StaticResource Explanation}" Foreground="#304D73"/>
+       <TextBlock Grid.Row="1" Style="{StaticResource Explanation}" FontWeight="SemiBold" Foreground="#244A85" Text="返回"/>
+       <TextBlock x:Name="ReturnHint" Grid.Row="1" Grid.Column="1" Style="{StaticResource Explanation}" Foreground="#304D73"/>
+      </Grid>
+     </Border>
+
+     <Expander x:Name="Advanced" Header="高级参数" Foreground="{StaticResource Ink}" HorizontalContentAlignment="Stretch">
+      <StackPanel Margin="0,10,0,0">
+       <Grid Margin="0,0,0,5">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="28"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <StackPanel>
+         <Grid><TextBlock Text="返回信号有效期"/><TextBlock x:Name="WindowLabel" Style="{StaticResource Number}"/></Grid>
+         <Slider x:Name="WindowLength" Minimum="6" Maximum="30" AutomationProperties.Name="返回信号有效期，单位秒"/>
+        </StackPanel>
+        <StackPanel Grid.Column="2">
+         <Grid><TextBlock Text="最低达标次数"/><TextBlock x:Name="HitLabel" Style="{StaticResource Number}"/></Grid>
+         <Slider x:Name="Hits" Minimum="1" Maximum="5" AutomationProperties.Name="返回信号最低达标次数"/>
+        </StackPanel>
+       </Grid>
+       <TextBlock x:Name="WeakHint" Style="{StaticResource Explanation}"/>
+       <TextBlock Style="{StaticResource Explanation}" Text="离开和返回的强度判定都要求平滑后的信号同时达标。"/>
+       <TextBlock Style="{StaticResource Explanation}" Margin="0,4,0,0"
+          Text="混合检测还会查询经典蓝牙。无信号锁屏要求期间有查询失败且无成功，返回要求有效期内最近一次查询成功。"/>
+      </StackPanel>
+     </Expander>
+    </StackPanel>
+   </ScrollViewer>
+   <Grid Grid.Row="1" Margin="0,15,0,0">
+    <Button x:Name="RestoreButton" Click="Restore" Style="{StaticResource Flat}" HorizontalAlignment="Left" Content="恢复默认值"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+     <Button Margin="0,0,10,0" IsCancel="True" Content="取消"/>
+     <Button Click="Apply" IsDefault="True" Background="{StaticResource Blue}" Foreground="White"
+         BorderThickness="0" Content="保存参数" Padding="17,0"/>
+    </StackPanel>
+   </Grid>
+  </Grid>
+ </Border>
+</Window>
