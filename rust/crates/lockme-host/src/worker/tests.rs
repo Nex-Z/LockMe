@@ -241,6 +241,9 @@ fn selection_drops_old_export_rows_and_confirmations() {
         addresses: vec![],
     });
     h.user("select:1", NOW + 1);
+    h.user("select:1:expired", NOW + 1);
+    assert_eq!(h.selected(), Some(0));
+    h.user(&format!("select:1:{previous}"), NOW + 1);
     assert_eq!(
         h.features.view(NOW, h.profile.rules, 0, None)["export_count"],
         0
@@ -264,4 +267,219 @@ fn local_integration_check() {
     assert_eq!(metadata["armed"], false);
     assert_eq!(metadata["can_unlock"], true);
     assert!(!automation.pending());
+}
+
+#[test]
+fn delayed_packets_are_classified_at_capture_time_not_delivery() {
+    let s = Sandbox::new();
+    let mut h = s.host();
+    h.round.mark = Some((Label::Away, NOW));
+    h.advance(NOW + 11000, Some((NOW + 9000, -62)));
+    assert_eq!(h.profile.learner.label_counts(), [0, 0, 0]);
+    h.advance(NOW + 12000, Some((NOW + 10500, -86)));
+    assert_eq!(h.profile.learner.label_counts(), [0, 0, 1]);
+    h.round.mark = Some((Label::Near, NOW + 60000));
+    h.advance(NOW + 61000, Some((NOW + 59000, -75)));
+    assert_eq!(h.profile.learner.label_counts(), [0, 0, 1]);
+}
+
+#[test]
+fn reset_learning_needs_a_fresh_confirmation_and_only_clears_this_profile() {
+    let s = Sandbox::new();
+    let mut h = s.host();
+    let now = now_ms();
+    h.detach();
+    h.user("near:+1", now);
+    let p = h.profile.rules;
+    h.profile.learner.observe(now - 1000, -59, Label::Near);
+    h.save();
+    let old = h.key.clone();
+    h.detach();
+    for cmd in [
+        "reset_learning".to_string(),
+        format!("reset_learning:{old}"),
+    ] {
+        h.user(&cmd, now);
+    }
+    assert_eq!(s.host().profile.learner.label_counts(), [0, 1, 0]);
+    h.user(&format!("reset_learning:{}", h.key), now);
+    let restored = s.host().profile;
+    assert_eq!(restored.learner.label_counts(), [0, 0, 0]);
+    assert_eq!(restored.learner.last_updates(), [None, Some(now)]);
+    assert!(restored.undo.is_none());
+    assert_eq!(restored.rules, p);
+    assert!(restored.learning);
+}
+
+#[test]
+fn reset_learning_keeps_samples_on_disk_when_import_cannot_be_saved() {
+    let s = Sandbox::new();
+    let mut h = s.host();
+    let now = now_ms();
+    h.detach();
+    h.profile.learner.observe(now - 1000, -59, Label::Near);
+    h.profile.save(&h.root, &h.id).unwrap();
+    let marker = h.root.join(format!("selected.{}.tmp", std::process::id()));
+    fs::write(marker, []).unwrap();
+    h.user(&format!("reset_learning:{}", h.key), now);
+    assert!(h.failed);
+    assert_eq!(h.profile.learner.label_counts(), [0, 1, 0]);
+    assert_eq!(s.host().profile.learner.label_counts(), [0, 1, 0]);
+}
+
+#[test]
+fn timed_pause_resumes_once_and_can_be_cancelled_or_replaced() {
+    let s = Sandbox::new();
+    let mut h = s.host();
+    h.user("pause15", NOW);
+    assert!(h.paused);
+    h.tick(NOW + 899999);
+    assert!(h.paused);
+    h.tick(NOW + 900000);
+    assert!(!h.paused);
+    h.user("pause15", NOW + 1000000);
+    h.user("pause", NOW + 1005000);
+    assert!(!h.paused);
+    h.user("pause", NOW + 1010000);
+    h.tick(NOW + 2000000);
+    assert!(h.paused);
+}
+
+#[test]
+fn changing_one_threshold_does_not_lock_the_other_or_change_return_delays() {
+    let sandbox = Sandbox::new();
+    let mut host = sandbox.host();
+    host.user("weak:+1", NOW);
+    assert_eq!(
+        sandbox.host().profile.learner.last_updates(),
+        [Some(NOW), None]
+    );
+    host.user("leave_s:+1", NOW + 5);
+    assert_eq!(
+        sandbox.host().profile.learner.last_updates(),
+        [Some(NOW), None]
+    );
+    host.user("near:-1", NOW + 7);
+    assert_eq!(
+        sandbox.host().profile.learner.last_updates(),
+        [Some(NOW), Some(NOW + 7)]
+    );
+}
+
+#[test]
+fn offline_user_can_cancel_automatic_mode_without_enabling_protection() {
+    let sandbox = Sandbox::new();
+    let mut h = sandbox.host();
+    h.profile.behavior = Behavior::Wake;
+    h.save();
+    h.devices.clear();
+    h.detach();
+    h.user("mode:simulate:expired", NOW);
+    assert_eq!(h.profile.behavior, Behavior::Wake);
+    h.user(&format!("mode:simulate:{}", h.key), NOW);
+    assert_eq!(sandbox.host().profile.behavior, Behavior::Simulate);
+    h.user(&format!("mode:lock:{}", h.key), NOW);
+    assert!(!h.automation.enabled());
+    assert_eq!(h.profile.behavior, Behavior::Simulate);
+}
+
+#[test]
+fn offline_downgrade_reports_write_failure_and_retries() {
+    let sandbox = Sandbox::new();
+    let mut h = sandbox.host();
+    h.profile.behavior = Behavior::Active;
+    h.save();
+    h.detach();
+    let blocker = h.root.join(format!("{}.{}.tmp", h.id, std::process::id()));
+    fs::write(&blocker, []).unwrap();
+    h.user(&format!("mode:simulate:{}", h.key), NOW);
+    assert_eq!(h.profile.behavior, Behavior::Simulate);
+    assert!(h.failed && h.feedback.contains("重启"));
+    assert_eq!(sandbox.host().profile.behavior, Behavior::Active);
+    fs::remove_file(blocker).unwrap();
+    h.user("refresh", NOW + 1);
+    assert_eq!(sandbox.host().profile.behavior, Behavior::Simulate);
+    assert!(!h.failed);
+}
+
+#[test]
+fn selection_survives_changes_in_old_application_after_first_save() {
+    let sandbox = Sandbox::new();
+    let mut host = sandbox.host();
+    host.save();
+    fs::write(
+        sandbox.0.join("settings.json"),
+        serde_json::json!({"SelectedId":"C".repeat(64)}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(sandbox.host().id, host.id);
+}
+
+#[test]
+fn damaged_profile_is_not_overwritten_when_switching_device() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.host().root.join(format!("{}.json", "D".repeat(64)));
+    fs::write(&file, b"{").unwrap();
+    let mut h = sandbox.host();
+    h.detach();
+    h.user("near:+1", NOW);
+    assert!(h.feedback.contains("配置"));
+    h.devices.push(Device {
+        id: "A".repeat(64),
+        name: "Synthetic".into(),
+        classic: None,
+        addresses: vec![],
+    });
+    h.user(&format!("select:1:{}", h.key), NOW);
+    assert_eq!(h.selected(), Some(1));
+    assert_eq!(fs::read(&file).unwrap(), b"{");
+}
+
+#[test]
+fn panel_distinguishes_temporary_lock_from_persisted_mode() {
+    let mut v = serde_json::json!({"armed":true});
+    report_mode(&mut v, Behavior::Lock, Behavior::Wake, "请手动登录");
+    assert_eq!(v["mode"], "lock");
+    assert_eq!(v["saved_mode"], "wake");
+    assert!(v["protection"].as_str().unwrap().contains("暂停"));
+}
+
+#[test]
+fn refresh_resumes_normal_edits_only_after_profile_repair() {
+    let sandbox = Sandbox::new();
+    let mut h = sandbox.host();
+    h.save();
+    let path = h.root.join(format!("{}.json", h.id));
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, b"bad").unwrap();
+    let mut h = sandbox.host();
+    h.user("refresh", NOW);
+    assert!(h.profile.damaged);
+    fs::write(&path, saved).unwrap();
+    h.user("refresh", NOW + 1);
+    assert!(!h.profile.damaged);
+    let n = h.profile.rules.threshold;
+    h.user("near:+1", NOW + 2);
+    assert_eq!(sandbox.host().profile.rules.threshold, n + 1);
+}
+
+#[test]
+#[ignore = "Read-only check on an already locked Windows console. Do not request a lock."]
+fn existing_lock_blocks_restore() {
+    assert_eq!(lockme_platform::session::locked(), Some(true));
+    let sandbox = Sandbox::new();
+    let mut h = sandbox.host();
+    h.suspended = false;
+    for mode in [Behavior::Lock, Behavior::Active, Behavior::Wake] {
+        h.profile.behavior = mode;
+        h.restore(NOW);
+        assert!(h.wait_unlock);
+        assert!(!h.automation.enabled() && !h.automation.pending());
+    }
+    let (id, _) = store::preferences(&store::root().unwrap());
+    let v = h.automation.view(&id, true, false);
+    assert_eq!(v["can_protect"], false);
+    assert_eq!(v["armed"], false);
+    assert_eq!(v["can_enroll"], false);
+    assert!(!h.automation.pending());
 }

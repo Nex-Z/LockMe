@@ -1,4 +1,5 @@
 mod learning;
+mod live;
 mod pages;
 mod protection;
 use crate::{
@@ -7,13 +8,31 @@ use crate::{
 };
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
-pub(super) const BLUE: u32 = 0x2362dc;
-pub(super) const TEAL: u32 = 0x078678;
-pub(super) const AMBER: u32 = 0xb55a12;
-pub(super) const MUTED: u32 = 0x566c89;
-const INK: u32 = 0x192e48;
-const LINE: u32 = 0xd9e3f1;
-const LIGHT: u32 = 0xeff5ff;
+pub(super) const BLUE: u32 = 0x215dce;
+pub(super) const TEAL: u32 = 0x08796b;
+pub(super) const AMBER: u32 = 0xa45209;
+pub(super) const MUTED: u32 = 0x526982;
+const INK: u32 = 0x152b46;
+const LINE: u32 = 0xdce5ef;
+const LIGHT: u32 = 0xedf4ff;
+
+struct Hint(String);
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(350.))
+            .px(px(11.))
+            .py(px(7.))
+            .rounded(px(6.))
+            .bg(rgb(INK))
+            .shadow_md()
+            .text_color(rgb(0xffffff))
+            .font_family("Microsoft YaHei UI")
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .child(self.0.clone())
+    }
+}
 
 pub(super) fn row() -> Div {
     div().flex().items_center()
@@ -37,9 +56,9 @@ fn card() -> Div {
         .flex()
         .flex_col()
         .bg(rgb(0xffffff))
-        .rounded(px(12.))
+        .rounded(px(11.))
         .border_1()
-        .border_color(rgb(0xf9fcff))
+        .border_color(rgb(0xe0e7f0))
         .shadow_sm()
         .p(px(15.))
 }
@@ -73,11 +92,30 @@ fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<
         .text_size(px(13.))
         .text_color(rgb(INK));
     if !enabled {
-        return base.opacity(0.46);
+        return base.opacity(0.59);
     }
     // GPUI translates Enter and Space into clicks on key-up. Dispatching
     // these manually on key-down would toggle the same option twice.
+    let area = match cmd.as_str() {
+        "@ask/mode:active"
+        | "@ask/mode:wake"
+        | "@ask/boot"
+        | "@ask/boot_remove"
+        | "cal_start"
+        | "cal_cancel"
+        | "cal_retry_near"
+        | "cal_retry_away"
+        | "cal_export"
+        | "@ask/cal_apply"
+        | "@ask/reset_learning"
+        | "logs"
+        | "exports"
+        | "@history" => "LowerActions",
+        c if c.starts_with("pace:") || c.starts_with("@ask/keep_days:") => "LowerActions",
+        _ => "UpperActions",
+    };
     base.focusable()
+        .key_context(area)
         .tab_stop(true)
         .cursor_pointer()
         .shadow_xs()
@@ -109,6 +147,10 @@ impl Panel {
             ("演示数据", AMBER, 0xfff0de)
         } else if mode.is_empty() {
             ("等待后台", MUTED, 0xeaf0f7)
+        } else if s.temporary_lock() {
+            ("暂时仅锁屏", AMBER, 0xfff0de)
+        } else if s.options.armed && mode == "lock" {
+            ("离开锁屏", TEAL, 0xdff6f0)
         } else if s.options.armed {
             (mode_title(mode), TEAL, 0xdff6f0)
         } else if mode == "simulate" && s.protection_notice().is_none() {
@@ -119,8 +161,7 @@ impl Panel {
         let mut tabs = row()
             .flex_none()
             .h(px(35.))
-            .gap(px(2.))
-            .bg(rgb(0xeaf0f7))
+            .gap(px(3.))
             .p(px(3.))
             .rounded(px(9.));
         for (cmd, page) in [
@@ -142,9 +183,8 @@ impl Panel {
                 .text_color(rgb(MUTED))
                 .when(active, |d| {
                     d.track_focus(&self.keyboard.active_tab)
-                        .shadow_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .bg(rgb(0xffffff))
+                        .bg(rgb(LIGHT))
                         .text_color(rgb(BLUE))
                 });
             tabs = tabs.child(tab);
@@ -153,7 +193,7 @@ impl Panel {
             .flex_none()
             .h(px(if compact { 46. } else { 59. }))
             .px(px(if compact { 11. } else { 19. }))
-            .bg(rgb(0xfcfdff))
+            .bg(rgb(0xffffff))
             .border_b_1()
             .border_color(rgb(0xcdd9e9))
             .gap(px(11.))
@@ -185,10 +225,12 @@ impl Panel {
                 )
                 .w(px(95.))
                 .h(px(34.))
-                .bg(rgb(BLUE))
-                .border_color(rgb(0x245ac4))
-                .hover(|s| s.bg(rgb(0x194fc2)))
-                .text_color(rgb(0xffffff))
+                .when(s.paused, |d| {
+                    d.bg(rgb(BLUE))
+                        .border_color(rgb(BLUE))
+                        .hover(|s| s.bg(rgb(0x194fc2)))
+                        .text_color(rgb(0xffffff))
+                })
                 .font_weight(FontWeight::SEMIBOLD),
             )
     }
@@ -201,6 +243,16 @@ impl Panel {
             (s.weak, "离开", AMBER, "weak:-1", "weak:+1")
         };
         let on = s.selected >= 0 && !s.options.calibrating;
+        let min = if is_near {
+            s.weak.saturating_add(5).max(-95)
+        } else {
+            -100
+        };
+        let max = if is_near {
+            -40
+        } else {
+            s.near.saturating_sub(5).min(-50)
+        };
         row()
             .justify_between()
             .h(px(33.))
@@ -214,7 +266,7 @@ impl Panel {
                 row()
                     .gap(px(6.))
                     .child(
-                        button(cx, minus, "−", on)
+                        button(cx, minus, "−", on && value > min)
                             .size(px(28.))
                             .px_0()
                             .text_size(px(17.)),
@@ -226,7 +278,7 @@ impl Panel {
                             .w(px(41.)),
                     )
                     .child(
-                        button(cx, plus, "+", on)
+                        button(cx, plus, "+", on && value < max)
                             .size(px(28.))
                             .px_0()
                             .text_size(px(17.)),
@@ -251,31 +303,39 @@ impl Panel {
             .py(px(3.));
         for (index, device) in s.devices.iter().enumerate() {
             let active = s.selected == index as i32;
-            let item = interactive(cx, format!("select:{index}"), true)
-                .track_focus(&self.keyboard.devices[index])
-                .flex_none()
-                .w_full()
-                .h(px(if compact { 41. } else { 48. }))
-                .gap(px(9.))
-                .px(px(10.))
-                .shadow_none()
-                .bg(rgb(if active { LIGHT } else { 0xfafcff }))
-                .border_color(rgb(if active { 0xc3d9fa } else { 0xfafcff }))
-                .child(
-                    row()
-                        .size(px(29.))
-                        .rounded(px(8.))
-                        .justify_center()
-                        .flex_none()
-                        .bg(rgb(if active { BLUE } else { 0xeaf0f8 }))
-                        .child(icon("\u{e702}", if active { 0xffffff } else { MUTED })),
-                )
-                .child(
-                    label(device.clone(), 13., if active { BLUE } else { INK })
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .when(active, |d| d.child(icon("\u{e73e}", BLUE)));
+            let full_name = device.clone();
+            let command = s.select_command(index);
+            let enabled = command.is_some();
+            let item = interactive(
+                cx,
+                command.unwrap_or_else(|| format!("@missing/{index}")),
+                enabled,
+            )
+            .tooltip(move |_, cx| cx.new(|_| Hint(full_name.clone())).into())
+            .when(enabled, |d| d.track_focus(&self.keyboard.devices[index]))
+            .flex_none()
+            .w_full()
+            .h(px(if compact { 41. } else { 48. }))
+            .gap(px(9.))
+            .px(px(10.))
+            .shadow_none()
+            .bg(rgb(if active { LIGHT } else { 0xfafcff }))
+            .border_color(rgb(if active { 0xc3d9fa } else { 0xfafcff }))
+            .child(
+                row()
+                    .size(px(29.))
+                    .rounded(px(8.))
+                    .justify_center()
+                    .flex_none()
+                    .bg(rgb(if active { BLUE } else { 0xeaf0f8 }))
+                    .child(icon("\u{e702}", if active { 0xffffff } else { MUTED })),
+            )
+            .child(
+                label(device.clone(), 13., if active { BLUE } else { INK })
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .when(active, |d| d.child(icon("\u{e73e}", BLUE)));
             list = list.child(item);
         }
         if s.devices.is_empty() {
@@ -285,7 +345,7 @@ impl Panel {
             .flex()
             .flex_none()
             .flex_col()
-            .bg(rgb(0xfafcff))
+            .bg(rgb(0xf9fbfe))
             .border_r_1()
             .border_color(rgb(0xcdd9e9))
             .w(px(if compact { 201. } else { 225. }))
@@ -294,7 +354,7 @@ impl Panel {
             .child(
                 row()
                     .justify_between()
-                    .child(strong(format!("配对设备   {}", s.devices.len()), 15.))
+                    .child(strong(format!("已配对  {} 台", s.devices.len()), 14.))
                     .child(
                         button(cx, "refresh", "刷新", true)
                             .h(px(27.))
@@ -303,116 +363,25 @@ impl Panel {
             )
             .child(list)
             .child(div().h(px(1.)).bg(rgb(LINE)))
-            .child(
-                row()
-                    .justify_between()
-                    .pt(px(4.))
-                    .child(strong("信号阈值", 15.))
-                    .child(label("dBm", 12., MUTED)),
-            )
-            .child(self.threshold(cx, true))
-            .child(self.threshold(cx, false))
-            .child(button(cx, "@rules", "更多判定参数", true).text_color(rgb(BLUE)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(8.))
-                    .bg(rgb(0xeaf1fb))
-                    .p(px(10.))
-                    .gap(px(3.))
-                    .child(label("标记离开后预留 10 秒走远，", 12., MUTED))
-                    .child(label("再采集 40 秒。标记回来后", 12., MUTED))
-                    .child(label("立即采集 40 秒返回信号。", 12., MUTED)),
-            )
-    }
-
-    fn summary(&self, compact: bool) -> Div {
-        let s = &self.state;
-        let phase = if s.paused {
-            "已暂停".to_string()
-        } else {
-            s.phase.clone()
-        };
-        let (fg, bg) = match phase.as_str() {
-            "在场" | "已返回" => (TEAL, 0xdff6f0),
-            "离开" | "已离开" => (AMBER, 0xfff0de),
-            _ => (MUTED, 0xeaf0f7),
-        };
-        let signal = |v: Option<i16>| v.map_or_else(|| "—".into(), |d| d.to_string());
-        let metric = |key: &'static str, value: String, unit: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .flex_none()
-                .w(px(if compact { 78. } else { 90. }))
-                .child(label(key, 12., MUTED))
-                .child(
+            .when(s.selected >= 0, |d| {
+                d.child(
                     row()
-                        .gap(px(5.))
-                        .child(
-                            strong(value, if compact { 21. } else { 25. }).font_family("Segoe UI"),
-                        )
-                        .child(label(unit, 11., MUTED).mt(px(7.))),
+                        .justify_between()
+                        .pt(px(4.))
+                        .child(strong("信号阈值", 14.))
+                        .child(label("dBm", 12., MUTED)),
                 )
-        };
-        let device = if s.device.is_empty() {
-            "未选择设备".into()
-        } else {
-            s.device.clone()
-        };
-        let notice = s.protection_notice().filter(|text| text != &s.status);
-        let separate = notice.is_some() && !self.demo;
-        card()
-            .flex_none()
-            .h(px(match (compact, separate) {
-                (true, true) => 82.,
-                (true, false) => 68.,
-                _ => 92.,
-            }))
-            .when(compact, |d| d.p(px(8.)))
-            .when(!compact && separate, |d| d.py(px(10.)))
-            .flex_row()
-            .items_center()
-            .gap(px(if compact { 7. } else { 13. }))
+                .child(self.threshold(cx, true))
+                .child(self.threshold(cx, false))
+                .child(button(cx, "@rules", "判定参数与检测方式", true).text_color(rgb(BLUE)))
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(if separate {
-                        2.
-                    } else if compact {
-                        3.
-                    } else {
-                        7.
-                    }))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        row()
-                            .gap(px(9.))
-                            .child(strong(device, if compact { 17. } else { 21. }).min_w_0())
-                            .child(status_chip(phase, fg, bg)),
-                    )
-                    .when(!self.demo || notice.is_none(), |d| {
-                        d.child(label(s.status.clone(), 12., MUTED).line_height(px(16.)))
-                    })
-                    .when_some(notice, |d, text| {
-                        let color = if self.demo {
-                            MUTED
-                        } else if s.options.armed {
-                            BLUE
-                        } else {
-                            AMBER
-                        };
-                        d.child(label(text.to_owned(), 12., color).line_height(px(16.)))
-                    }),
+                button(cx, "@help", "使用帮助   F1", true)
+                    .text_color(rgb(MUTED))
+                    .shadow_none()
+                    .bg(gpui::transparent_black())
+                    .border_color(gpui::transparent_black()),
             )
-            .child(div().flex_none().w(px(1.)).h(px(41.)).bg(rgb(LINE)))
-            .child(metric("平滑信号", signal(s.filtered), "dBm"))
-            .child(metric("原始信号", signal(s.raw), "dBm"))
-            .child(metric("采样次数", s.samples.to_string(), "次"))
     }
 
     fn learning(&self, cx: &mut Context<Self>, compact: bool) -> Div {
@@ -442,8 +411,9 @@ impl Panel {
                 color,
             )
         };
-        card()
-            .when(compact, |d| d.p(px(9.)))
+        div()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .justify_between()
@@ -515,9 +485,17 @@ impl Panel {
             .flex_1()
             .justify_between()
             .gap(px(2.));
-        for (i, line) in s.events.iter().take(5).enumerate() {
+        for (i, line) in s
+            .events
+            .iter()
+            .take(if compact { 4 } else { 5 })
+            .enumerate()
+        {
+            let full = line.clone();
             body = body.child(
                 row()
+                    .id(("event", i))
+                    .tooltip(move |_, cx| cx.new(|_| Hint(full.clone())).into())
                     .gap(px(9.))
                     .child(
                         div()
@@ -532,8 +510,9 @@ impl Panel {
         if s.events.is_empty() {
             body = body.child(label("暂无事件", 13., MUTED));
         }
-        card()
-            .when(compact, |d| d.p(px(9.)))
+        div()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .gap(px(if compact { 6. } else { 12. }))
@@ -557,7 +536,6 @@ impl Render for Panel {
             .prepare(window, cx, self.request.is_some(), self.state.devices.len());
         let viewport = window.viewport_size();
         let compact = viewport.width < px(900.) || viewport.height < px(560.);
-        let gap = px(if compact { 9. } else { 14. });
         div()
             .flex()
             .flex_col()
@@ -565,43 +543,14 @@ impl Render for Panel {
             .font_family("Microsoft YaHei UI")
             .text_color(rgb(INK))
             .text_size(px(13.))
-            .bg(rgb(0xeaf0f8))
+            .bg(rgb(0xf0f4fa))
             .child(self.header(cx, compact))
             .child(if let Some(request) = &self.request {
                 self.confirmation(cx, request)
             } else if self.page != Page::Live {
                 self.page_body(cx, compact)
             } else {
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.sidebar(cx, compact))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(gap)
-                            .p(px(if compact { 9. } else { 16. }))
-                            .child(self.summary(compact))
-                            .child(
-                                card()
-                                    .flex_1()
-                                    .when(compact, |d| d.p(px(8.)))
-                                    .child(chart::graph(&self.state, viewport.height < px(500.))),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .gap(gap)
-                                    .h(px(if compact { 147. } else { 182. }))
-                                    .child(self.learning(cx, compact))
-                                    .child(self.events(compact)),
-                            ),
-                    )
+                self.live(cx, compact, viewport.height < px(500.))
             })
     }
 }

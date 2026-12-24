@@ -54,6 +54,24 @@ const OPEN: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
 const UPDATE: u32 = WM_APP + 3;
 const QUIT: u32 = WM_APP + 4;
+const DISPLAY_REFRESH: u32 = WM_APP + 5;
+
+pub fn refresh_display() {
+    if let Some(shell) = SHELL.get() {
+        unsafe {
+            PostMessageW(shell.window as HWND, DISPLAY_REFRESH, 0, 0);
+        }
+    }
+}
+
+fn renew_display(hwnd: HWND, token: &mut Option<HPOWERNOTIFY>) {
+    if let Some(old) = token.take() {
+        unsafe {
+            UnregisterPowerSettingNotification(old);
+        }
+    }
+    *token = subscribe_display(hwnd);
+}
 
 pub struct Info {
     pub tip: String,
@@ -205,6 +223,7 @@ fn menu(hwnd: HWND) {
             "pause",
             true,
         ),
+        ("暂停 15 分钟后自动恢复", "pause15", selected && !paused),
         ("", "", false),
         ("标记离开（10 秒后采样）", "away", markable),
         ("标记已返回", "near", markable),
@@ -220,6 +239,7 @@ fn menu(hwnd: HWND) {
         ("撤销阈值调整并暂停学习", "undo", selected && undo),
         ("", "", false),
         ("打开本地日志", "logs", true),
+        ("打开导出目录", "exports", true),
         ("刷新已配对设备", "refresh", true),
         ("退出 LockMe Rust", "exit", true),
     ];
@@ -391,8 +411,17 @@ pub fn run(
             WTSRegisterSessionNotification(hwnd, 0) != 0,
             Ordering::Release,
         );
-        let power_token = subscribe_display(hwnd);
-        if !notify(NIM_ADD) {
+        let mut power_token = subscribe_display(hwnd);
+        // At logon Explorer may still be starting.
+        let mut added = notify(NIM_ADD);
+        for _ in 0..10 {
+            if added {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            added = notify(NIM_ADD);
+        }
+        if !added {
             return Err("Windows 未接受托盘图标".into());
         }
         start();
@@ -401,6 +430,10 @@ pub fn run(
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.hwnd == hwnd && msg.message == DISPLAY_REFRESH {
+                renew_display(hwnd, &mut power_token);
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -446,25 +479,30 @@ fn local_display_check() {
     };
     assert!(!hwnd.is_null());
     assert_ne!(unsafe { WTSRegisterSessionNotification(hwnd, 0) }, 0);
-    let handle = subscribe_display(hwnd).expect("subscribe to this Windows session");
-    for _ in 0..50 {
-        unsafe {
-            let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
-                DispatchMessageW(&msg);
+    let mut handle = None;
+    for _ in 0..2 {
+        DISPLAY_OBSERVED.store(false, Ordering::Release);
+        renew_display(hwnd, &mut handle);
+        assert!(handle.is_some());
+        for _ in 0..50 {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
             }
+            if DISPLAY_OBSERVED.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        if DISPLAY_OBSERVED.load(Ordering::Acquire) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            DISPLAY_OBSERVED.load(Ordering::Acquire),
+            "display status did not arrive after subscription"
+        );
     }
     unsafe {
-        assert_ne!(UnregisterPowerSettingNotification(handle), 0);
+        assert_ne!(UnregisterPowerSettingNotification(handle.unwrap()), 0);
         DestroyWindow(hwnd);
     }
-    assert!(
-        DISPLAY_OBSERVED.load(Ordering::Acquire),
-        "initial display status did not arrive"
-    );
 }

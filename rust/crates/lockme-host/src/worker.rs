@@ -17,8 +17,24 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+mod quality;
 #[cfg(test)]
 mod tests;
+const DAMAGED: &str = "设备配置无法读取，仅模拟。请备份并修复配置后刷新";
+const UNSAVED: &str = "仅本次生效，重启可能恢复原保护。请检查磁盘权限和空间，点击刷新重试";
+
+fn report_mode(
+    payload: &mut serde_json::Value,
+    effective: Behavior,
+    saved: Behavior,
+    status: &str,
+) {
+    payload["mode"] = effective.label().into();
+    payload["saved_mode"] = saved.label().into();
+    if effective != saved {
+        payload["protection"] = format!("自动解锁已暂停 · {status}").into();
+    }
+}
 
 fn detector(profile: &Profile) -> Presence {
     // Keep confirmed absence, never old packets, pending hits or confirmation timers.
@@ -47,6 +63,8 @@ struct Round {
     returns: u64,
     history: VecDeque<(u64, i16, i16)>,
     mark: Option<(Label, u64)>,
+    detail: String,
+    detail_at: u64,
 }
 
 fn mark_label(mark: Option<(Label, u64)>, now: u64, active: bool) -> Option<Label> {
@@ -54,7 +72,9 @@ fn mark_label(mark: Option<(Label, u64)>, now: u64, active: bool) -> Option<Labe
         Some((Label::Away, start)) if (10000..50000).contains(&now.saturating_sub(start)) => {
             Some(Label::Away)
         }
-        Some((Label::Near, start)) if now.saturating_sub(start) < 40000 => Some(Label::Near),
+        Some((Label::Near, start)) if now.checked_sub(start).is_some_and(|age| age < 40000) => {
+            Some(Label::Near)
+        }
         Some(_) => None,
         None if active => Some(Label::Active),
         _ => None,
@@ -75,6 +95,7 @@ struct Host {
     dirty: bool,
     failed: bool,
     paused: bool,
+    resume_at: Option<u64>,
     suspended: bool,
     model: Presence,
     round: Round,
@@ -123,6 +144,7 @@ impl Host {
             dirty: false,
             failed: false,
             paused: false,
+            resume_at: None,
             suspended: false,
             round: Round::default(),
             panel: None,
@@ -145,8 +167,25 @@ impl Host {
         self.events.truncate(5);
     }
     fn save(&mut self) {
-        self.failed = self.profile.save(&self.root, &self.id).is_err();
+        self.round.detail_at = 0;
+        if self.profile.damaged {
+            self.dirty = false;
+            self.failed = false;
+            return;
+        }
+        // Commit the profile last. In particular a failed selection import
+        // must never report a cancelled reset after erasing samples on disk.
+        self.failed = self.persist().is_err();
         self.dirty = self.failed;
+        if !self.failed && self.feedback == UNSAVED {
+            self.feedback = "设置已保存".into();
+        }
+    }
+    fn persist(&self) -> std::io::Result<()> {
+        if !self.id.is_empty() && !self.root.join("selected.json").try_exists()? {
+            store::select(&self.root, &self.id)?;
+        }
+        self.profile.save(&self.root, &self.id)
     }
     fn selected(&self) -> Option<usize> {
         self.devices.iter().position(|d| d.id == self.id)
@@ -261,6 +300,9 @@ impl Host {
             Command::Resume => {
                 if self.suspended {
                     self.suspended = false;
+                    // Display may not have changed during suspend. Request a
+                    // fresh initial notification instead of reusing stale state.
+                    tray::refresh_display();
                     self.connect(true);
                 }
             }
@@ -269,6 +311,9 @@ impl Host {
                     self.log(now, tag, msg)
                 }
                 if lockme_platform::session::locked() == Some(locked) {
+                    if let Some(panel) = &mut self.panel {
+                        panel.session(locked);
+                    }
                     if locked {
                         if self.automation.enabled() {
                             self.since = now;
@@ -331,7 +376,58 @@ impl Host {
         }
         self.log(now, "protection", self.automation.status());
     }
+    fn edit_rules(&mut self, next: lockme_core::Policy, now: u64) {
+        self.profile
+            .learner
+            .manual_edit(self.profile.rules, next, now);
+        self.profile.rules = next;
+        self.model = detector(&self.profile);
+        self.round.history.clear();
+        self.since = now;
+        self.automation.reconfirm();
+    }
     fn user(&mut self, cmd: &str, now: u64) {
+        if self.profile.damaged
+            && !matches!(
+                cmd,
+                "open"
+                    | "help"
+                    | "logs"
+                    | "exports"
+                    | "history"
+                    | "export"
+                    | "pause"
+                    | "pause15"
+                    | "refresh"
+                    | "revoke"
+                    | "boot_remove"
+                    | "startup"
+                    | "background"
+            )
+            && !cmd.starts_with("select:")
+            && !cmd.starts_with("keep_days:")
+        {
+            self.feedback = DAMAGED.into();
+            return;
+        }
+        // A panel snapshot may be out of date by the time confirmation arrives.
+        // Reject unbound or stale actions even if the selected names are equal.
+        let cmd = match cmd.split_once(':') {
+            Some((action @ ("reset_learning" | "boot" | "enroll" | "cal_apply"), key))
+                if !key.is_empty() && key == self.key && self.selected().is_some() =>
+            {
+                action
+            }
+            _ if matches!(
+                cmd.split(':').next(),
+                Some("reset_learning" | "boot" | "enroll" | "cal_apply")
+            ) =>
+            {
+                self.feedback = "设备已变化，请重新确认".into();
+                return;
+            }
+            _ => cmd,
+        };
         if self.managing && !matches!(cmd, "open" | "logs" | "help") {
             return;
         }
@@ -377,12 +473,15 @@ impl Host {
                     let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
                 }
             }
-            "pause" => {
-                self.paused = !self.paused;
+            "pause" | "pause15" => {
+                self.resume_at = (cmd == "pause15").then(|| now.saturating_add(900_000));
+                self.paused = self.resume_at.is_some() || !self.paused;
                 self.log(
                     now,
                     "pause",
-                    if self.paused {
+                    if self.resume_at.is_some() {
+                        "已暂停检测 15 分钟"
+                    } else if self.paused {
                         "已暂停检测"
                     } else {
                         "继续检测"
@@ -390,9 +489,37 @@ impl Host {
                 );
                 self.connect(!self.paused);
             }
-            "refresh" => self.connect(true),
+            "refresh" => {
+                if self.profile.damaged {
+                    self.profile = Profile::load(&self.root, &self.id, now);
+                    self.round = Round::default();
+                    self.features = Features::default();
+                    self.feedback = if self.profile.damaged {
+                        DAMAGED
+                    } else {
+                        "已重新加载设备配置"
+                    }
+                    .into();
+                } else if self.failed {
+                    self.save();
+                    self.feedback = if self.failed {
+                        UNSAVED
+                    } else {
+                        "设置已保存"
+                    }
+                    .into();
+                }
+                self.connect(true);
+            }
             _ if cmd.starts_with("select:") => {
-                if let Ok(idx) = cmd[7..].parse::<usize>()
+                let Some((index, key)) = cmd[7..].split_once(':') else {
+                    return;
+                };
+                if key.is_empty() || key != self.key {
+                    self.feedback = "设备列表已变化，请重新选择".into();
+                    return;
+                }
+                if let Ok(idx) = index.parse::<usize>()
                     && let Some(d) = self.devices.get(idx)
                     && d.id != self.id
                 {
@@ -400,6 +527,7 @@ impl Host {
                     self.save();
                     if self.failed || store::select(&self.root, &id).is_err() {
                         self.failed = true;
+                        self.feedback = "无法保存，设备未切换".into();
                         return;
                     }
                     self.id = id;
@@ -408,6 +536,7 @@ impl Host {
                     self.round = Round::default();
                     self.events.clear();
                     self.paused = false;
+                    self.resume_at = None;
                     self.connect(false);
                 }
             }
@@ -472,7 +601,6 @@ impl Host {
                 }
                 .into();
             }
-            _ if self.selected().is_none() && !matches!(cmd, "history" | "export") => {}
             _ if cmd.starts_with("mode:") => {
                 let Some((value, key)) = cmd[5..].split_once(':') else {
                     return;
@@ -480,7 +608,7 @@ impl Host {
                 let Some(mode) = Behavior::parse(value) else {
                     return;
                 };
-                if key.is_empty() || self.key != key {
+                if self.id.is_empty() || key.is_empty() || self.key != key {
                     return;
                 }
                 if mode != Behavior::Simulate
@@ -505,8 +633,34 @@ impl Host {
                         self.automation.start(Behavior::Lock, &self.id);
                     }
                 }
-                self.feedback = self.automation.status().into();
+                self.feedback = if self.failed {
+                    UNSAVED
+                } else {
+                    self.automation.status()
+                }
+                .into();
                 self.log(now, "protection", self.automation.status());
+            }
+            _ if self.selected().is_none() && !matches!(cmd, "history" | "export") => {}
+            "reset_learning" => {
+                if self.round.mark.is_some() || self.features.calibrating(now) {
+                    self.feedback = "请先结束标记或校准，再清空样本".into();
+                    return;
+                }
+                let mut fresh = lockme_core::learning::Learner::default();
+                fresh.set_desk_reference(self.profile.base);
+                fresh.set_last_updates(self.profile.learner.last_updates());
+                let old = std::mem::replace(&mut self.profile.learner, fresh);
+                let undo = self.profile.undo.take();
+                self.save();
+                if self.failed {
+                    self.profile.learner = old;
+                    self.profile.undo = undo;
+                    self.feedback = "清空失败，已保留原有样本".into();
+                } else {
+                    self.feedback = "已清空本设备的学习样本，当前阈值保持不变".into();
+                    self.log(now, "reset_learning", "已清空学习样本");
+                }
             }
             "auto_weak" | "auto_near" => {
                 let pin = if cmd == "auto_weak" {
@@ -515,7 +669,6 @@ impl Host {
                     &mut self.profile.auto_near
                 };
                 *pin = !*pin;
-                self.profile.learner.set_previous(None);
                 self.save();
             }
             "learning" => {
@@ -587,12 +740,7 @@ impl Host {
                     }
                     self.profile.undo = Some(old);
                 }
-                self.profile.rules = rules;
-                self.profile.learner.set_previous(None);
-                self.profile.learner.set_last_update(Some(now));
-                self.model = detector(&self.profile);
-                self.round.history.clear();
-                self.automation.reconfirm();
+                self.edit_rules(rules, now);
                 let action = if cmd == "undo" {
                     "已撤销并暂停学习"
                 } else {
@@ -630,12 +778,7 @@ impl Host {
                     }
                     Some(Action::Apply(p)) if p != self.profile.rules && store::valid(p) => {
                         self.profile.undo = Some(self.profile.rules);
-                        self.profile.rules = p;
-                        self.profile.learner.set_previous(None);
-                        self.profile.learner.set_last_update(Some(now));
-                        self.model = detector(&self.profile);
-                        self.round.history.clear();
-                        self.automation.reconfirm();
+                        self.edit_rules(p, now);
                         self.log(now, "edit", "已更新判定参数");
                         self.save();
                     }
@@ -667,7 +810,12 @@ impl Host {
                 .record(now, "sample", sample, state, self.profile.rules);
             if self.profile.learning
                 && !self.features.calibrating(now)
-                && let Some(label) = mark_label(self.round.mark, now, active_desktop())
+                && stamp <= now
+                && let Some(label) = mark_label(
+                    self.round.mark,
+                    stamp,
+                    self.round.mark.is_none() && now - stamp < 1500 && active_desktop(),
+                )
             {
                 self.profile.learner.observe(stamp, dbm, label);
                 self.dirty = true;
@@ -688,9 +836,9 @@ impl Host {
         if self.automation.enabled() {
             let healthy = self.monitor.as_ref().is_some_and(Monitor::healthy);
             let pending = self.automation.pending();
-            let event =
-                self.automation
-                    .tick(self.profile.rules, state, sample.map(|s| s.1), healthy);
+            let event = self
+                .automation
+                .tick(self.profile.rules, state, sample, healthy);
             if !pending && self.automation.pending() {
                 self.log(now, "unlock_begin", "已触发返回验证");
             }
@@ -701,6 +849,17 @@ impl Host {
     }
 
     fn tick(&mut self, now: u64) {
+        if let Some(deadline) = self.resume_at {
+            if now >= deadline {
+                self.resume_at = None;
+                self.paused = false;
+                self.log(now, "resume", "暂停结束，恢复检测");
+                self.connect(true);
+                return;
+            }
+            let minutes = (deadline - now).div_ceil(60_000);
+            self.status = format!("已暂停，{minutes} 分钟内恢复检测");
+        }
         if let Some((label, start)) = self.round.mark
             && now.saturating_sub(start) >= if label == Label::Near { 40000 } else { 50000 }
         {
@@ -780,16 +939,20 @@ impl Host {
         } else {
             phase(snapshot.phase)
         };
-        let status = if self.failed || self.journal.failed {
+        let status = if self.profile.damaged {
+            DAMAGED
+        } else if self.failed || self.journal.failed {
             "存储失败，请检查本地权限或剩余空间"
         } else {
             &self.status
         };
-        let tip = if self.monitor.is_none() || self.failed || self.journal.failed {
-            status.to_owned()
-        } else {
-            format!("{title} · {} · 单击打开面板", self.automation.status())
-        };
+        let tip =
+            if self.monitor.is_none() || self.failed || self.journal.failed || self.profile.damaged
+            {
+                status.to_owned()
+            } else {
+                format!("{title} · {} · 单击打开面板", self.automation.status())
+            };
         tray::update(tray::Info {
             tip: format!("LockMe Rust · {tip}"),
             paused: self.paused,
@@ -802,12 +965,12 @@ impl Host {
         if self.panel.as_mut().is_some_and(|ui| !ui.running()) {
             self.panel = None;
         }
-        let Some(ui) = &self.panel else { return };
         // The next tick publishes a complete fresh snapshot when restored.
         // Keep detection, logging and the tray active without driving a hidden chart.
-        if ui.minimized() {
+        if self.suspended || self.panel.as_mut().is_none_or(Panel::hidden) {
             return;
         }
+        let Some(ui) = &self.panel else { return };
         let raw = self
             .round
             .history
@@ -822,7 +985,11 @@ impl Host {
         } else {
             self.profile.learner.status()
         };
-        let status = if self.failed || self.journal.failed {
+        let status = if self.failed
+            || self.journal.failed
+            || self.monitor.is_none()
+            || self.profile.damaged
+        {
             status.to_owned()
         } else {
             match snapshot.phase {
@@ -879,8 +1046,29 @@ impl Host {
                     .collect::<String>()
             })
             .collect();
+        if self.round.detail_at == 0 || now.abs_diff(self.round.detail_at) >= 10000 {
+            self.round.detail_at = now;
+            self.round.detail = self.profile.learner.detail(
+                now,
+                self.profile.rules,
+                self.profile.auto_weak,
+                self.profile.auto_near,
+            );
+        }
+        let (quality, quality_hint, quality_warning) = if self.monitor.is_some() {
+            quality::signal(
+                &self.round.history,
+                now,
+                self.since,
+                self.profile.rules.leave_s,
+            )
+        } else {
+            (String::new(), "", false)
+        };
         let mut payload = serde_json::json!({
-            "device_key":self.key,"mode":self.automation.effective(self.profile.behavior).label(),
+            "quality_warning":quality_warning,
+            "learning_detail":self.round.detail,"quality":quality,"quality_hint":quality_hint,
+            "device_key":self.key,
             "background":self.settings.background,"keep_days":self.settings.keep_days,
             "auto_weak":self.profile.auto_weak,"auto_near":self.profile.auto_near,
             "device":idx.map_or("请选择设备",|i|&names[i]),"devices":names,
@@ -902,11 +1090,12 @@ impl Host {
                 payload.as_object_mut().unwrap().extend(fields);
             }
         }
-        if self.automation.enabled()
-            && self.automation.effective(self.profile.behavior) != self.profile.behavior
-        {
-            payload["protection"] = format!("自动解锁已暂停 · {}", self.automation.status()).into();
-        }
+        report_mode(
+            &mut payload,
+            self.automation.effective(self.profile.behavior),
+            self.profile.behavior,
+            self.automation.status(),
+        );
         if self.wait_display {
             payload["protection"] = if self.automation.enabled() {
                 "等待屏幕状态，保留离开锁屏"
@@ -916,6 +1105,15 @@ impl Host {
             .into();
         } else if self.wait_unlock {
             payload["protection"] = "手动登录后恢复保护".into();
+        }
+        if self.profile.damaged {
+            for k in ["can_protect", "can_enroll", "can_boot", "can_unlock"] {
+                payload[k] = false.into();
+            }
+            payload["protection"] = DAMAGED.into();
+            payload["feedback"] = DAMAGED.into();
+        } else if self.failed {
+            payload["feedback"] = UNSAVED.into();
         }
         if !self.feedback.is_empty() {
             payload["feedback"] = self.feedback.as_str().into()

@@ -156,37 +156,49 @@ pub(super) fn graph(state: &Snapshot, compact: bool) -> impl IntoElement {
                                     .justify_center()
                                     .items_center()
                                     .child(
-                                        label("等待蓝牙采样", 13., MUTED)
-                                            .bg(rgb(0xffffff))
-                                            .px(px(10.))
-                                            .py(px(6.)),
+                                        label(
+                                            if state.paused {
+                                                "检测已暂停"
+                                            } else if !state.monitoring {
+                                                "等待恢复监听"
+                                            } else {
+                                                "等待蓝牙采样"
+                                            },
+                                            13.,
+                                            MUTED,
+                                        )
+                                        .bg(rgb(0xffffff))
+                                        .px(px(10.))
+                                        .py(px(6.)),
                                     ),
                             )
                         }),
                 ),
         )
-        .child(
-            div()
-                .relative()
-                .ml(px(36.))
-                .mr(px(5.))
-                .h(px(17.))
-                .flex_none()
-                .child(label("120 秒前", 11., MUTED).absolute().left_0())
-                .children(
-                    [(0.25, "90 秒"), (0.5, "60 秒"), (0.75, "30 秒")].map(|(p, text)| {
-                        label(text, 11., MUTED)
+        .when(!compact, |d| {
+            d.child(
+                div()
+                    .relative()
+                    .ml(px(36.))
+                    .mr(px(5.))
+                    .h(px(17.))
+                    .flex_none()
+                    .child(label("120 秒前", 11., MUTED).absolute().left_0())
+                    .children([(0.25, "90 秒"), (0.5, "60 秒"), (0.75, "30 秒")].map(
+                        |(p, text)| {
+                            label(text, 11., MUTED)
+                                .absolute()
+                                .left(relative(p))
+                                .ml(px(-24.))
+                                .w(px(48.))
+                                .text_center()
+                        },
+                    ))
+                    .child(
+                        label(if state.paused { "暂停时" } else { "现在" }, 11., MUTED)
                             .absolute()
-                            .left(relative(p))
-                            .ml(px(-24.))
-                            .w(px(48.))
-                            .text_center()
-                    }),
-                )
-                .child(
-                    label(if state.paused { "暂停时" } else { "现在" }, 11., MUTED)
-                        .absolute()
-                        .right_0(),
-                ),
-        )
+                            .right_0(),
+                    ),
+            )
+        })
 }

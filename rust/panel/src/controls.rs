@@ -30,8 +30,8 @@ pub const MODES: [(&str, &str, &str); 4] = [
     ("simulate", "仅模拟", "记录离开和返回，不操作 Windows。"),
     (
         "lock",
-        "手动登录",
-        "离开后锁屏，回来时使用 Windows 登录选项。",
+        "离开锁屏 · 手动登录",
+        "回来时用 Windows 登录选项手动登录。",
     ),
     (
         "active",
@@ -41,7 +41,7 @@ pub const MODES: [(&str, &str, &str); 4] = [
     (
         "wake",
         "亮屏解锁",
-        "屏幕亮着时直接尝试解锁。熄屏后，等手动亮屏再确认。",
+        "离开后锁屏。屏幕亮着时返回即尝试解锁，熄屏后等你手动亮屏。",
     ),
 ];
 
@@ -53,6 +53,10 @@ pub fn mode_title(mode: &str) -> &'static str {
 }
 
 impl Snapshot {
+    pub fn temporary_lock(&self) -> bool {
+        let o = &self.options;
+        o.armed && o.mode == "lock" && matches!(o.saved_mode.as_str(), "active" | "wake")
+    }
     pub fn protection_notice(&self) -> Option<&str> {
         let o = &self.options;
         if o.mode.is_empty() || o.protection.is_empty() {
@@ -72,12 +76,33 @@ impl Snapshot {
         Some(&o.protection)
     }
 
-    pub fn valid_device(&self) -> bool {
+    fn valid_key(&self) -> bool {
         let key = &self.options.device_key;
+        (1..=16).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+
+    pub fn select_command(&self, index: usize) -> Option<String> {
+        self.devices.get(index)?;
+        let command = if self.valid_key() {
+            format!("select:{index}:{}", self.options.device_key)
+        } else if self.options.mode.is_empty() && self.options.device_key.is_empty() {
+            format!("select:{index}")
+        } else {
+            return None;
+        };
+        (command.len() <= 32).then_some(command)
+    }
+
+    pub fn offline_downgrade(&self) -> bool {
+        self.valid_key()
+            && !self.valid_device()
+            && matches!(self.options.saved_mode.as_str(), "active" | "lock" | "wake")
+    }
+
+    pub fn valid_device(&self) -> bool {
         self.selected >= 0
             && self.devices.get(self.selected as usize) == Some(&self.device)
-            && (1..=16).contains(&key.len())
-            && key.bytes().all(|b| b.is_ascii_alphanumeric())
+            && self.valid_key()
     }
 
     pub fn can_calibrate(&self) -> bool {
@@ -93,7 +118,7 @@ impl Snapshot {
     pub fn can_request(&self, action: &str) -> bool {
         let opts = &self.options;
         match action {
-            "mode:simulate" => self.valid_device(),
+            "mode:simulate" => self.valid_device() || self.offline_downgrade(),
             "mode:lock" | "mode:active" | "mode:wake" => {
                 self.valid_device()
                     && self.monitoring
@@ -108,6 +133,15 @@ impl Snapshot {
             "boot" => !opts.armed && self.valid_device() && opts.can_boot,
             "boot_remove" => !opts.armed && opts.can_boot_remove,
             "cal_apply" => self.can_calibrate() && opts.cal_done && opts.cal_ready,
+            "reset_learning" => {
+                self.valid_device()
+                    && !opts.calibrating
+                    && self.mark.is_empty()
+                    && (self.can_undo
+                        || self.desk_count > 0
+                        || self.near_count > 0
+                        || self.away_count > 0)
+            }
             "startup" | "background" => !opts.mode.is_empty(),
             "keep_days:0" | "keep_days:7" | "keep_days:14" | "keep_days:30" | "keep_days:60"
             | "keep_days:90" => !opts.mode.is_empty(),
@@ -123,6 +157,7 @@ pub(crate) struct Request {
     selected: i32,
     armed: bool,
     mode: String,
+    saved_mode: String,
     keep_days: u64,
     startup: bool,
     background: bool,
@@ -138,6 +173,7 @@ impl Request {
             selected: s.selected,
             armed: o.armed,
             mode: o.mode.clone(),
+            saved_mode: o.saved_mode.clone(),
             keep_days: o.keep_days,
             startup: o.startup,
             background: o.background,
@@ -151,6 +187,7 @@ impl Request {
             && self.selected == s.selected
             && self.armed == o.armed
             && self.mode == o.mode
+            && self.saved_mode == o.saved_mode
             && self.keep_days == o.keep_days
             && self.startup == o.startup
             && self.background == o.background
@@ -159,7 +196,12 @@ impl Request {
 
     fn confirmed(&self, s: &Snapshot) -> Option<String> {
         self.still_valid(s).then(|| {
-            if self.action.starts_with("mode:") {
+            if self.action.starts_with("mode:")
+                || matches!(
+                    self.action.as_str(),
+                    "reset_learning" | "cal_apply" | "enroll" | "boot"
+                )
+            {
                 format!("{}:{}", self.action, self.key)
             } else {
                 self.action.clone()
@@ -170,6 +212,7 @@ impl Request {
 
 impl Panel {
     pub fn send(&mut self, command: &str, cx: &mut Context<Self>) {
+        self.notice = None;
         if let Some(req) = self.request.take() {
             if command == "@confirm"
                 && let Some(cmd) = req.confirmed(&self.state)
@@ -193,6 +236,9 @@ impl Panel {
             cx.notify();
             return;
         }
+        if matches!(command, "@rules" | "@help") && !matches!(self.page, Page::Rules | Page::Help) {
+            self.back = self.page;
+        }
         self.page = match command {
             "@live" => Page::Live,
             "@protection" => Page::Protection,
@@ -206,7 +252,7 @@ impl Panel {
             "@help" => Page::Help,
             "@escape" => {
                 if self.page == Page::Rules || self.page == Page::Help {
-                    Page::Settings
+                    self.back
                 } else {
                     Page::Live
                 }
@@ -222,6 +268,7 @@ impl Panel {
                             | "boot"
                             | "boot_remove"
                             | "cal_apply"
+                            | "reset_learning"
                             | "startup"
                             | "background"
                     )
@@ -239,6 +286,36 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_device_still_allows_only_a_key_bound_downgrade() {
+        let mut s = Snapshot::demo();
+        s.selected = -1;
+        assert_eq!(s.select_command(1).as_deref(), Some("select:1:demo0"));
+        assert!(s.select_command(999).is_none());
+        assert!(!s.can_request("mode:simulate"));
+        s.options.saved_mode = "active".into();
+        assert!(!s.can_request("mode:active"));
+        let req = Request::new("mode:simulate", &s).unwrap();
+        assert_eq!(req.confirmed(&s).as_deref(), Some("mode:simulate:demo0"));
+        s.options.device_key.clear();
+        assert!(req.confirmed(&s).is_none());
+        assert!(s.select_command(1).is_none());
+    }
+
+    #[test]
+    fn temporary_lock_can_be_saved_as_manual_login_and_any_mode_change_cancels_it() {
+        let mut s = Snapshot::demo();
+        s.options.mode = "lock".into();
+        s.options.saved_mode = "wake".into();
+        s.options.armed = true;
+        assert!(s.temporary_lock());
+        let req = Request::new("mode:lock", &s).unwrap();
+        assert_eq!(req.confirmed(&s).as_deref(), Some("mode:lock:demo0"));
+        s.options.saved_mode = "lock".into();
+        assert!(!s.temporary_lock());
+        assert!(req.confirmed(&s).is_none());
+    }
 
     #[test]
     fn saved_mode_cannot_hide_a_failed_start_or_imply_live_protection() {
@@ -276,6 +353,18 @@ mod tests {
             let cmd = req.confirmed(&s).unwrap();
             assert_eq!(cmd, format!("mode:{name}:0123456789ABCDEF"));
             assert!(cmd.len() <= 32);
+        }
+        s.options.cal_done = true;
+        s.options.cal_ready = true;
+        s.options.can_enroll = true;
+        for command in ["cal_apply", "enroll", "boot", "reset_learning"] {
+            let r = Request::new(command, &s).unwrap();
+            let cmd = r.confirmed(&s).unwrap();
+            assert_eq!(cmd, format!("{command}:0123456789ABCDEF"));
+            assert!(cmd.len() <= 32);
+            s.options.device_key = "new".into();
+            assert!(r.confirmed(&s).is_none());
+            s.options.device_key = "0123456789ABCDEF".into();
         }
     }
 

@@ -59,24 +59,40 @@ pub(super) fn toggle(
         .justify_between()
         .child(label(name, 13., INK))
         .child(
-            choice(
-                cx,
-                cmd,
-                if checked { "已开启" } else { "已关闭" },
-                enabled,
-                checked,
-            )
-            .h(px(28.)),
+            interactive(cx, cmd.to_owned(), enabled)
+                .h(px(28.))
+                .px(px(4.))
+                .gap(px(7.))
+                .flex_none()
+                .shadow_none()
+                .border_color(gpui::transparent_black())
+                .child(label(
+                    if checked { "开启" } else { "关闭" },
+                    12.,
+                    if checked { BLUE } else { MUTED },
+                ))
+                .child(
+                    row()
+                        .w(px(33.))
+                        .h(px(18.))
+                        .px(px(3.))
+                        .rounded_full()
+                        .bg(rgb(if checked { BLUE } else { 0x8192a8 }))
+                        .when(checked, |d| d.justify_end())
+                        .child(div().size(px(12.)).rounded_full().bg(rgb(0xffffff))),
+                ),
         )
 }
 
 pub(super) fn pair(left: Div, right: Div) -> Div {
-    div()
-        .flex()
+    let column = |d: Div| d.p_0().shadow_none().border_0().flex_1().min_w_0();
+    card()
+        .flex_row()
         .flex_none()
-        .gap(px(14.))
-        .child(left.flex_1().min_w_0())
-        .child(right.flex_1().min_w_0())
+        .gap(px(18.))
+        .child(column(left))
+        .child(div().w(px(1.)).bg(rgb(LINE)))
+        .child(column(right))
 }
 
 pub(super) fn divider() -> Div {
@@ -97,10 +113,12 @@ impl Panel {
             Page::Live => unreachable!(),
         };
         let back = matches!(self.page, Page::Rules | Page::Help);
-        let feedback = if s.options.feedback.is_empty() {
-            &s.status
+        let feedback = if let Some(text) = self.notice {
+            text
+        } else if s.options.feedback.is_empty() {
+            s.status.as_str()
         } else {
-            &s.options.feedback
+            s.options.feedback.as_str()
         };
         div()
             .flex()
@@ -132,13 +150,21 @@ impl Panel {
                         },
                     )
                     .when(!matches!(self.page, Page::Settings | Page::Help), |d| {
-                        d.child(label(s.phase.clone(), 13., TEAL))
+                        d.child(label(
+                            s.phase.clone(),
+                            13.,
+                            match s.phase.as_str() {
+                                "在场" | "已返回" => TEAL,
+                                "已离开" | "可能离开" => AMBER,
+                                _ => MUTED,
+                            },
+                        ))
                     })
                     .child(
                         button(
                             cx,
-                            if back { "@settings" } else { "@live" },
-                            if back { "返回设置" } else { "返回检测" },
+                            if back { "@escape" } else { "@live" },
+                            if back { "返回上页" } else { "返回检测" },
                             true,
                         )
                         .h(px(28.))
@@ -148,6 +174,7 @@ impl Panel {
             .child(
                 div()
                     .id(self.page.name())
+                    .key_context("PageScroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -166,7 +193,17 @@ impl Panel {
                     .py(px(7.))
                     .child(icon("\u{e946}", BLUE))
                     .child(
-                        paragraph(feedback.clone())
+                        paragraph(feedback.to_owned())
+                            .text_color(rgb(
+                                if self.notice.is_some()
+                                    || feedback.contains("失败")
+                                    || feedback.contains("无法")
+                                {
+                                    AMBER
+                                } else {
+                                    MUTED
+                                },
+                            ))
                             .text_size(px(12.))
                             .line_height(px(18.))
                             .line_clamp(2)
@@ -198,9 +235,10 @@ impl Panel {
                 .child(toggle(cx,"@ask/startup","登录 Windows 后自动运行",o.startup,ready))
                 .child(toggle(cx,"@ask/background","登录后仅在托盘运行",o.background,ready))
                 .child(divider())
-                .child(paragraph("关闭面板后，检测仍会继续。单击托盘图标可重新打开，右键可退出后台。")),
+                .child(paragraph("登录后启动和开机自动登录相互独立。需要登录前检测时，前往「保护」查看开机设置。"))
+                .child(paragraph("关闭面板后仍会检测。单击托盘图标重新打开，右键可暂停或退出。").text_size(px(12.))),
             section("设备与登录","\u{e8d7}")
-                .child(paragraph(if o.protection.is_empty(){s.status.clone()}else{o.protection.clone()}))
+                .child(paragraph(s.protection_notice().unwrap_or("仅模拟，当前不会自动锁屏。").to_owned()))
                 .child(row().gap(px(9.)).child(button(cx,"@rules","判定参数",true)).child(button(cx,"@protection","保护与授权",true)))
                 .child(divider())
                 .child(row().gap(px(9.)).child(button(cx,"@learning","学习校准",true)).child(button(cx,"@help","使用帮助",true)))))
@@ -218,12 +256,23 @@ impl Panel {
             "按文件统计样本及离开、返回次数。判定次数不代表 Windows 实际锁屏或解锁次数。",
         ));
         if opts.history_lines.is_empty() {
-            lines = lines.child(paragraph("暂无可显示的历史记录，点击刷新重新读取。"));
-        }
-        for line in opts.history_lines.iter().take(30) {
-            lines = lines
-                .child(divider())
-                .child(paragraph(line.clone()).text_color(rgb(INK)));
+            lines = lines.child(paragraph(if opts.keep_days == 0 {
+                "尚无日志。自动保存已关闭，如需保留后续记录，可在设置中选择保存期限。"
+            } else {
+                "还没有可显示的日志。检测一段时间后，点「刷新」查看结果。"
+            }));
+        } else {
+            lines = lines.child(history_row(
+                ["开始时间", "样本", "离开", "返回", "系统事件与备注"],
+                true,
+            ));
+            for line in opts.history_lines.iter().take(30) {
+                let item = history_columns(line).map_or_else(
+                    || paragraph(line.clone()).text_color(rgb(INK)),
+                    |values| history_row(values, false),
+                );
+                lines = lines.child(divider()).child(item);
+            }
         }
         div()
             .child(
@@ -253,6 +302,32 @@ impl Panel {
             )
             .child(lines)
     }
+}
+
+// Keep unknown report formats and read errors intact; only split the
+// four labelled values that the host currently provides for healthy rows.
+fn history_columns(line: &str) -> Option<[&str; 5]> {
+    let mut parts = line.splitn(5, " · ");
+    Some([
+        parts.next()?,
+        parts.next()?.strip_prefix("样本 ")?,
+        parts.next()?.strip_prefix("离开 ")?,
+        parts.next()?.strip_prefix("返回 ")?,
+        parts.next().unwrap_or("—"),
+    ])
+}
+
+fn history_row(values: [&str; 5], heading: bool) -> Div {
+    let color = if heading { MUTED } else { INK };
+    row()
+        .gap(px(10.))
+        .px(px(9.))
+        .when(heading, |d| d.bg(rgb(0xf3f7fc)).py(px(7.)).rounded(px(6.)))
+        .child(label(values[0].to_owned(), 13., color).w(px(126.)))
+        .child(label(values[1].to_owned(), 13., color).w(px(76.)))
+        .child(label(values[2].to_owned(), 13., color).w(px(66.)))
+        .child(label(values[3].to_owned(), 13., color).w(px(66.)))
+        .child(paragraph(values[4].to_owned()).flex_1())
 }
 
 fn stepper(
@@ -356,5 +431,16 @@ impl Panel {
             .child(section("记录与学习","\u{e9d9}")
                 .child(paragraph("自动学习按设备分别积累信号样本。走动测试可分别标记离开和回来。若想快速估算两个阈值，可选用 75 秒信号校准。"))
                 .child(paragraph("登录后自动运行和开机登录是两个独立选项。关闭面板可以减少界面资源占用，右键托盘图标可退出后台。")))
+            .child(section("键盘操作","\u{e765}")
+                .child(paragraph("Tab / Shift + Tab 切换焦点，Enter 或空格执行。Page Up / Page Down 翻页，Home / End 跳至开头或末尾。Esc 取消或返回，F1 打开帮助。")))
     }
+}
+
+#[test]
+fn history_retains_supplementary_events_and_unrecognized_rows() {
+    assert_eq!(
+        history_columns("12-25 09:14 · 样本 95 · 离开 1 · 返回 1 · 系统锁/解 1/1 · 最近 700 ms"),
+        Some(["12-25 09:14", "95", "1", "1", "系统锁/解 1/1 · 最近 700 ms"])
+    );
+    assert!(history_columns("12-25 09:10 · 文件不可读、超限或格式不符").is_none());
 }

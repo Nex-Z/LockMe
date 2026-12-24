@@ -53,8 +53,13 @@ struct Snapshot {
 #[derive(Deserialize, Default, PartialEq)]
 #[serde(default)]
 struct Options {
+    quality: String,
+    quality_hint: String,
+    quality_warning: bool,
+    learning_detail: String,
     device_key: String,
     mode: String,
+    saved_mode: String,
     protection: String,
     can_protect: bool,
     can_unlock: bool,
@@ -96,6 +101,8 @@ struct Panel {
     state: Snapshot,
     demo: bool,
     page: Page,
+    back: Page,
+    notice: Option<&'static str>,
     request: Option<Request>,
     scroll: ScrollHandle,
     keyboard: keyboard::Keyboard,
@@ -187,6 +194,8 @@ impl Panel {
                                     .is_some_and(|req| !req.still_valid(&latest))
                                 {
                                     panel.request = None;
+                                    panel.notice =
+                                        Some("设备或设置已变化，本次确认已取消。请核对后重试。");
                                 }
                                 panel.state = latest;
                                 cx.notify();
@@ -222,6 +231,8 @@ impl Panel {
             },
             demo,
             page: Page::Live,
+            back: Page::Live,
+            notice: None,
             request: None,
             scroll: ScrollHandle::new(),
             keyboard: keyboard::Keyboard::new(cx),
@@ -247,8 +258,49 @@ impl Panel {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Launch {
+    Host,
+    Stdio,
+    Demo,
+}
+
+fn launch_mode(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    has_host: impl FnOnce() -> bool,
+) -> Launch {
+    let mut explicit = false;
+    for arg in args {
+        explicit = true;
+        if arg == "--demo" {
+            return Launch::Demo;
+        }
+    }
+    if !explicit && has_host() {
+        Launch::Host
+    } else {
+        Launch::Stdio
+    }
+}
+
 fn main() {
-    let demo = std::env::args().any(|s| s == "--demo");
+    let host = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("lockme-host.exe"));
+    let mode = launch_mode(std::env::args_os().skip(1), || {
+        host.as_ref().is_some_and(|p| p.is_file())
+    });
+    // Only a direct double-click can launch the sibling host. The host starts
+    // the panel with --stdio, so this cannot recurse through a managed panel.
+    if mode == Launch::Host
+        && let Some(host) = host
+    {
+        if std::process::Command::new(host).spawn().is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
+    let demo = mode == Launch::Demo;
     Application::new().run(move |cx: &mut App| {
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -285,4 +337,22 @@ fn main() {
             .expect("Unable to create panel window");
         cx.activate(true);
     });
+}
+
+#[test]
+fn only_a_bare_launch_with_a_sibling_host_delegates() {
+    assert_eq!(launch_mode(std::iter::empty(), || true), Launch::Host);
+    assert_eq!(launch_mode(std::iter::empty(), || false), Launch::Stdio);
+    for (arg, mode) in [
+        ("--stdio", Launch::Stdio),
+        ("--demo", Launch::Demo),
+        ("--unknown", Launch::Stdio),
+    ] {
+        assert_eq!(
+            launch_mode([arg.into()].into_iter(), || panic!(
+                "should not inspect host"
+            )),
+            mode
+        );
+    }
 }

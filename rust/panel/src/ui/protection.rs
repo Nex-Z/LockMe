@@ -5,14 +5,27 @@ impl Panel {
     pub(super) fn protection(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.state;
         let o = &s.options;
-        let mode = mode_title(&o.mode);
+        let mode = mode_title(if s.offline_downgrade() {
+            &o.saved_mode
+        } else {
+            &o.mode
+        });
         let mut options = section("离开与返回", "\u{e72e}");
         for (id, name, detail) in MODES {
             let action = format!("mode:{id}");
-            let selected = id == o.mode;
-            let enabled = s.can_request(&action) && (!selected || (!o.armed && id != "simulate"));
+            let selected = id
+                == if s.offline_downgrade() {
+                    &o.saved_mode
+                } else {
+                    &o.mode
+                };
+            let temporary = id == "lock" && s.temporary_lock();
+            let enabled = s.can_request(&action)
+                && (temporary || !selected || (!o.armed && id != "simulate"));
             let title = if selected && !enabled {
                 "已选择"
+            } else if temporary {
+                "始终手动登录"
             } else if selected {
                 "重新启用"
             } else if !enabled {
@@ -38,7 +51,11 @@ impl Panel {
                 options = options.child(divider());
             }
         }
-        let blocked = if s.selected < 0 {
+        let blocked = if s.temporary_lock() {
+            "自动解锁暂时停用，重连后会尝试恢复。要保留手动登录，请点「始终手动登录」并确认。"
+        } else if s.offline_downgrade() {
+            "已保存的设备暂时离线，仍可切换到「仅模拟」，避免重连时恢复保护。"
+        } else if s.selected < 0 {
             "请先在实时检测页选择设备。"
         } else if !s.valid_device() {
             "无法核对当前设备，请先刷新配对设备。"
@@ -51,40 +68,95 @@ impl Panel {
         } else if !o.can_protect && !o.armed {
             "请在本机解锁后操作。若旧版正在保护，需先在旧版停止，再回到此处启用。"
         } else if !o.can_unlock {
-            "自动解锁暂不可用，请核对当前设备授权和登录组件。仍可选择手动登录。"
+            "自动解锁需要本机授权和登录组件。仅启用「离开锁屏」时，回来后可手动登录。"
         } else {
             "只处理本程序请求并由 Windows 确认的锁屏。手动锁屏仍需自行登录。"
         };
         let notice = s.protection_notice();
-        let warning = !self.demo && !o.armed && notice.is_some();
+        let warning = !self.demo && (s.temporary_lock() || (!o.armed && notice.is_some()));
+        let heading = if self.demo {
+            "演示数据，不会执行系统操作"
+        } else if o.mode.is_empty() {
+            "等待后台确认"
+        } else if o.armed {
+            "系统保护已启用"
+        } else if s.paused {
+            "保护已暂停"
+        } else {
+            "本程序当前不会锁定 Windows"
+        };
         let detail = notice.unwrap_or_else(|| {
             if o.mode == "simulate" {
-                "当前仅记录离开和返回，不执行系统锁屏或解锁。"
+                "先观察实时检测中的离开和返回，再选择下方的保护方式。"
             } else {
                 &s.status
             }
         });
-        let state = card()
+        let accent = if warning {
+            AMBER
+        } else if o.armed {
+            TEAL
+        } else {
+            BLUE
+        };
+        let state = row()
             .flex_none()
-            .gap(px(7.))
+            .gap(px(13.))
+            .py(px(9.))
+            .px(px(16.))
             .child(
                 row()
-                    .gap(px(10.))
-                    .child(strong(format!("当前选择   ·   {mode}"), 15.))
-                    .child(status_chip(
-                        if self.demo {
-                            "演示"
-                        } else if o.armed {
-                            "已启用"
-                        } else {
-                            "未启用系统保护"
-                        },
-                        if o.armed { TEAL } else { MUTED },
-                        if o.armed { 0xdff6f0 } else { 0xeaf0f7 },
-                    )),
+                    .size(px(45.))
+                    .flex_none()
+                    .rounded(px(12.))
+                    .justify_center()
+                    .bg(rgb(if warning {
+                        0xfff0de
+                    } else if o.armed {
+                        0xdff6f0
+                    } else {
+                        0xe0ebff
+                    }))
+                    .child(
+                        icon(
+                            if warning {
+                                "\u{e7ba}"
+                            } else if o.armed {
+                                "\u{e72e}"
+                            } else {
+                                "\u{e785}"
+                            },
+                            accent,
+                        )
+                        .text_size(px(23.))
+                        .line_height(px(28.)),
+                    ),
             )
-            .child(paragraph(detail.to_owned()).text_color(rgb(if warning { AMBER } else { INK })))
-            .child(paragraph(blocked).text_size(px(12.)));
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        row()
+                            .gap(px(10.))
+                            .child(strong(heading, 16.))
+                            .when(!o.mode.is_empty(), |d| {
+                                d.child(label(format!("当前选择  ·  {mode}"), 12., MUTED))
+                            }),
+                    )
+                    .child(paragraph(detail.to_owned()).text_color(rgb(if warning {
+                        AMBER
+                    } else {
+                        INK
+                    })))
+                    .child(paragraph(blocked).text_size(px(12.))),
+            )
+            .when(s.selected < 0, |d| {
+                d.child(primary(cx, "@live", "选择设备", true).id("pick-device"))
+            });
         let guidance = if o.armed {
             "管理授权或开机检测前，请先切换到「仅模拟」。"
         } else if !o.can_enroll && !o.can_revoke && !o.can_boot && !o.can_boot_remove {
@@ -92,7 +164,7 @@ impl Panel {
         } else {
             "请在单独的本机授权界面核对设备与权限。"
         };
-        let system = section("本机授权与开机检测", "\u{e8d7}")
+        let system = section("本机授权", "\u{e8d7}")
             .child(paragraph(if o.component.is_empty() {
                 "登录组件状态未知".into()
             } else {
@@ -115,6 +187,12 @@ impl Panel {
                     )),
             )
             .child(divider())
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(icon("\u{e770}", BLUE))
+                    .child(strong("开机登录", 15.)),
+            )
             .child(paragraph(if o.boot_status.is_empty() {
                 "尚未获取开机服务状态".into()
             } else {
@@ -126,13 +204,13 @@ impl Panel {
                     .child(button(
                         cx,
                         "@ask/boot",
-                        "配置开机检测",
+                        "配置开机登录",
                         s.can_request("boot"),
                     ))
                     .child(button(
                         cx,
                         "@ask/boot_remove",
-                        "关闭开机检测",
+                        "关闭开机登录",
                         s.can_request("boot_remove"),
                     )),
             )
@@ -150,9 +228,17 @@ impl Panel {
         let s = &self.state;
         let o = &s.options;
         let (title, description) = match request.action.as_str() {
+            "reset_learning" => (
+                "清空本设备的学习记录",
+                "清除桌前、离开和回来样本，以及撤销历史。当前生效的阈值会保留，清除后无法撤销。",
+            ),
             "mode:simulate" => (
                 "切换到仅模拟",
                 "将停用此设备的桌面锁屏与自动解锁，仅记录信号及模拟结果。开机检测独立管理。",
+            ),
+            "mode:lock" if s.temporary_lock() => (
+                "始终使用手动登录",
+                "保存后，离开时会锁屏，重连或重新启动后也不再尝试自动解锁。开机登录独立管理。",
             ),
             "mode:lock" => (
                 "启用离开锁屏",
@@ -175,11 +261,11 @@ impl Panel {
                 "将进入本机撤销流程。完成后，相关自动解锁和开机登录可能停止，请先确保能自行登录 Windows。",
             ),
             "boot" => (
-                "配置开机检测",
+                "配置开机登录",
                 "将为当前设备配置登录前的蓝牙检测。若与已有登录授权关联，设备在附近时可能自动进入桌面。请核对设备，注意误登录风险。",
             ),
             "boot_remove" => (
-                "关闭开机检测",
+                "关闭开机登录",
                 "将请求移除开机检测服务。依赖该服务的开机自动登录将停止。登录后启动设置独立保留。",
             ),
             "cal_apply" => (
@@ -223,7 +309,9 @@ impl Panel {
         let action = &req.action;
         let system = action.starts_with("mode:") && action != "mode:simulate";
         let s = &self.state;
-        let caption = if action.starts_with("keep_days:") {
+        let caption = if action == "mode:simulate" && s.offline_downgrade() {
+            "已保存的设备（当前离线）".to_owned()
+        } else if action.starts_with("keep_days:") {
             match action.strip_prefix("keep_days:") {
                 Some("0") => "自动保存将关闭".to_owned(),
                 Some(n) => format!("新的保留期限   ·   {n} 天"),

@@ -5,17 +5,20 @@ use std::{
     process::{Child, Stdio},
     sync::mpsc::{SyncSender, sync_channel},
     thread,
+    time::{Duration, Instant},
 };
 
 pub struct Panel {
     process: Child,
     frames: SyncSender<Vec<u8>>,
+    locked_since: Option<Instant>,
 }
 
 impl Panel {
     pub fn start(tx: SyncSender<Command>) -> std::io::Result<Self> {
         let exe = std::env::current_exe()?.with_file_name("lockme-panel.exe");
         let mut process = std::process::Command::new(exe)
+            .arg("--stdio")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -38,7 +41,11 @@ impl Panel {
                 }
             }
         });
-        Ok(Self { process, frames })
+        Ok(Self {
+            process,
+            frames,
+            locked_since: (lockme_platform::session::locked() == Some(true)).then(Instant::now),
+        })
     }
 
     pub fn send(&self, value: &serde_json::Value) {
@@ -62,7 +69,19 @@ impl Panel {
             .then_some(window)
         }
     }
-    pub fn minimized(&self) -> bool {
+    pub fn session(&mut self, locked: bool) {
+        self.locked_since = locked.then(Instant::now);
+    }
+    pub fn hidden(&mut self) -> bool {
+        if let Some(since) = self.locked_since {
+            // Recover even if WTS dropped the unlock notification.
+            if since.elapsed() >= Duration::from_secs(3) {
+                self.session(lockme_platform::session::locked() == Some(true));
+            }
+            if self.locked_since.is_some() {
+                return true;
+            }
+        }
         self.window().is_some_and(|w| unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(w) != 0
         })

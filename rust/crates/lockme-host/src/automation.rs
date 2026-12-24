@@ -48,6 +48,24 @@ pub fn set_startup(enable: bool) -> bool {
 fn ms() -> u64 {
     unsafe { GetTickCount64() }
 }
+
+// RustService remains set after a successful installation. Boot belongs to
+// the enrolled device, even when the desktop is monitoring another one.
+fn boot_status(
+    service: bool,
+    recorded: bool,
+    boot: Option<u32>,
+    selected_approved: bool,
+) -> &'static str {
+    match (service, boot) {
+        (true, Some(1)) if selected_approved => "已配置开机登录",
+        (true, Some(1)) => "已配置开机登录，未确认当前设备授权",
+        (false, _) | (true, Some(0)) if recorded => "服务配置未完成，请先移除再试",
+        (true, _) => "已安装服务，未确认当前设备授权",
+        (false, _) => "未配置开机登录",
+    }
+}
+
 fn console(display: Option<bool>) -> Console {
     let mut last = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
@@ -224,7 +242,7 @@ impl Automation {
         &mut self,
         rules: Policy,
         s: Snapshot,
-        raw: Option<i16>,
+        sample: Option<(u64, i16)>,
         healthy: bool,
     ) -> Option<Event> {
         if !self.enabled() {
@@ -240,7 +258,11 @@ impl Automation {
             self.block("本机会话中断，保护已停止");
             return Some(("interrupt", "会话中断"));
         }
-        self.guard.observe(now, rules, s, raw);
+        let age = sample.map_or(0, |(stamp, _)| {
+            crate::now_ms().checked_sub(stamp).unwrap_or(u64::MAX)
+        });
+        self.guard
+            .observe_delayed(now, rules, s, sample.map(|(_, dbm)| dbm), age);
         let near = self.guard.near(now, rules, s);
         let old = self.guard.status();
         match self.guard.tick(now, c, s.phase == Phase::Away, near) {
@@ -323,6 +345,10 @@ impl Automation {
         let legacy = !installed && package::legacy();
         let binding = Binding::approved(id);
         let service = lockme_boot::installed();
+        let recorded = owned
+            && key
+                .as_ref()
+                .is_some_and(|k| k.number("RustService") == Some(1));
         self.can_unlock = (installed || legacy) && binding.is_some();
         let component = match (installed, legacy, self.can_unlock) {
             (true, _, true) => "Rust 登录组件已授权",
@@ -332,13 +358,12 @@ impl Automation {
             _ if package::PROVIDER.is_empty() => "开发版未附带登录组件",
             _ => "尚未授权，可使用手动登录",
         };
-        let boot = if service && binding.is_some_and(|b| b.boot) {
-            "已配置开机登录"
-        } else if service {
-            "已安装服务，未确认当前设备授权"
-        } else {
-            "未配置开机登录"
-        };
+        let boot = boot_status(
+            service,
+            recorded,
+            key.as_ref().and_then(|k| k.number("Boot")),
+            binding.is_some_and(|b| b.boot),
+        );
         let manage = self.can_protect
             && !self.enabled()
             && account.is_some()
@@ -347,8 +372,8 @@ impl Automation {
             "component":component,"boot_status":boot,"startup":startup(),
             "can_enroll":manage&&!installed&&!legacy&&key.is_none()&&account.is_some_and(|a|a.kind==1||session::hello_allows_password()),
             "can_revoke":manage&&owned,
-            "can_boot":manage&&owned&&installed&&self.can_unlock&&!service,
-            "can_boot_remove":manage&&owned&&(service||key.is_some_and(|k|k.number("RustService")==Some(1))),
+            "can_boot":manage&&owned&&installed&&self.can_unlock&&!service&&!recorded,
+            "can_boot_remove":manage&&owned&&(service||recorded),
         });
     }
     pub fn view(&mut self, id: &str, monitoring: bool, managing: bool) -> serde_json::Value {
@@ -372,6 +397,32 @@ impl Automation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_devices_preserves_the_enrolled_boot_status() {
+        for recorded in [true, false] {
+            let status = |selected: &str| boot_status(true, recorded, Some(1), selected == "A");
+            assert_eq!(status("A"), "已配置开机登录");
+            assert_eq!(status("B"), "已配置开机登录，未确认当前设备授权");
+            assert_eq!(status(""), status("B"));
+        }
+    }
+
+    #[test]
+    fn only_known_incomplete_service_records_prompt_for_cleanup() {
+        let recovery = "服务配置未完成，请先移除再试";
+        assert_eq!(boot_status(false, true, Some(1), true), recovery);
+        assert_eq!(boot_status(false, true, Some(0), false), recovery);
+        assert_eq!(boot_status(true, true, Some(0), false), recovery);
+        for (recorded, boot) in [(false, Some(0)), (true, None), (true, Some(2))] {
+            assert_eq!(
+                boot_status(true, recorded, boot, false),
+                "已安装服务，未确认当前设备授权"
+            );
+        }
+        assert_eq!(boot_status(false, false, None, false), "未配置开机登录");
+    }
+
     #[test]
     fn rejected_request_retains_lock_only_and_releases_on_stop() {
         // A private, unnamed handle cannot collide with the live application's mutex.

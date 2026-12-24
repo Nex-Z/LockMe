@@ -43,7 +43,14 @@ impl Panel {
                 o.auto_near,
                 available && s.learning,
             ))
-            .child(paragraph(s.learn_status.clone()));
+            .child(paragraph(s.learn_status.clone()))
+            .when(!o.learning_detail.is_empty(), |d| {
+                d.child(
+                    paragraph(o.learning_detail.clone())
+                        .text_size(px(12.))
+                        .line_height(px(18.)),
+                )
+            });
         let markers=section("走动标记","\u{e81c}")
             .child(row().justify_between()
                 .child(label(format!("桌前 {} 次",s.desk_count),13.,INK))
@@ -54,7 +61,11 @@ impl Panel {
                 .child(button(cx,"away","标记离开",mark).flex_1().px_0())
                 .child(button(cx,"near","标记回来",mark).flex_1().px_0())
                 .child(button(cx,"undo","撤销调整",available && s.can_undo).flex_1().px_0()))
-            .child(paragraph("标记离开后预留 10 秒走远，再采集 40 秒。标记回来后立即采集 40 秒。撤销调整会暂停学习。").text_size(px(12.)));
+            .child(paragraph("标记离开后预留 10 秒走远，再采集 40 秒。标记回来后立即采集 40 秒。撤销调整会暂停学习。").text_size(px(12.)))
+            .child(divider())
+            .child(row().gap(px(10.))
+                .child(button(cx,"@ask/reset_learning","清空学习记录",s.can_request("reset_learning")).flex_none())
+                .child(paragraph("保留当前阈值").text_size(px(12.))));
         let ready = s.can_calibrate();
         let cal_info = if !o.calibration.is_empty() {
             o.calibration.clone()

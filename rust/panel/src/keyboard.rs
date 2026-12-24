@@ -20,6 +20,10 @@ impl Keyboard {
                 return;
             }
             match key.key.as_str() {
+                "f1" if panel.request.is_none() => {
+                    panel.send("@help", cx);
+                    window.focus(&panel.keyboard.active_tab);
+                }
                 "tab" => {
                     if m.shift {
                         window.focus_prev();
@@ -35,12 +39,40 @@ impl Keyboard {
                             .position(|h| h.is_focused(window))
                     {
                         panel.keyboard.device_scroll.scroll_to_item(i);
+                    } else if panel.request.is_none() && panel.page != Page::Live {
+                        let path = window.context_stack();
+                        if path.iter().any(|c| c.contains("PageScroll")) {
+                            // History commands stay above the list. On smaller screens
+                            // keep the corresponding group of actions in the viewport.
+                            let lower = panel.page != Page::History
+                                && path.iter().any(|c| c.contains("LowerActions"));
+                            let mut offset = panel.scroll.offset();
+                            offset.y = if lower {
+                                -panel.scroll.max_offset().height
+                            } else {
+                                gpui::px(0.)
+                            };
+                            panel.scroll.set_offset(offset);
+                        }
                     }
+                }
+                "home" | "end" if panel.request.is_none() && panel.page != Page::Live => {
+                    let mut offset = panel.scroll.offset();
+                    offset.y = if key.key == "end" {
+                        -panel.scroll.max_offset().height
+                    } else {
+                        gpui::px(0.)
+                    };
+                    panel.scroll.set_offset(offset);
+                    cx.notify();
                 }
                 "pageup" | "pagedown" if panel.request.is_none() && panel.page != Page::Live => {
                     panel.send(if key.key == "pageup" { "@up" } else { "@down" }, cx);
                 }
-                "escape" => panel.send("@escape", cx),
+                "escape" => {
+                    panel.send("@escape", cx);
+                    window.focus(&panel.keyboard.active_tab);
+                }
                 _ => return,
             }
             cx.stop_propagation();

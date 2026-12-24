@@ -190,6 +190,7 @@ fn restores_only_valid_evidence_without_importing_future_cooldowns() {
     write(
         &f.device_file(&f.preview),
         &Disk {
+            updates: None,
             frozen: false,
             rules,
             behavior: String::new(),
@@ -298,4 +299,32 @@ fn rollback_reason_and_manual_resume_survive_restart() {
     loaded.save(&f.preview, &f.id).unwrap();
     let resumed = f.load();
     assert!(resumed.learning && !resumed.learner.frozen());
+}
+
+#[test]
+fn broken_selection_is_never_replaced_by_another_devices_saved_protection() {
+    let f = Fixture::new();
+    write(&f.legacy.join("settings.json"), &json!({"SelectedId":f.id})).unwrap();
+    assert_eq!(preferences(&f.preview).0, f.id);
+    for data in ["{", "null", "{}", "123"] {
+        fs::write(f.preview.join("selected.json"), data).unwrap();
+        assert!(preferences(&f.preview).0.is_empty());
+    }
+    select(&f.preview, &f.id).unwrap();
+    assert_eq!(preferences(&f.preview).0, f.id);
+}
+
+#[test]
+fn corrupt_configuration_is_read_only_until_repaired() {
+    let f = Fixture::new();
+    let file = f.device_file(&f.preview);
+    fs::write(&file, b"{").unwrap();
+    let p = f.load();
+    assert!(!p.learning);
+    assert_eq!(p.behavior, lockme_core::protection::Behavior::Simulate);
+    assert_eq!(
+        p.save(&f.preview, &f.id).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(file).unwrap(), b"{");
 }

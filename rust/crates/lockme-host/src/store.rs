@@ -72,11 +72,15 @@ impl Settings {
 
 pub fn preferences(root: &Path) -> (String, u64) {
     let desktop = read(&root.parent().unwrap().join("settings.json")).unwrap_or_default();
-    let selection = read(&root.join("selected.json")).unwrap_or_default();
-    let id = selection
-        .as_str()
-        .or_else(|| desktop["SelectedId"].as_str())
-        .unwrap_or_default();
+    // Import the previous application's choice only on a first run. A corrupt
+    // or unreadable selection must never silently activate a different profile.
+    let path = root.join("selected.json");
+    let selection = if matches!(path.try_exists(), Ok(false)) {
+        desktop["SelectedId"].clone()
+    } else {
+        read(&path).unwrap_or_default()
+    };
+    let id = selection.as_str().unwrap_or_default();
     let keep = desktop["KeepDays"].as_u64().unwrap_or(14).min(90);
     (
         if valid_id(id) {
@@ -158,12 +162,14 @@ struct Disk {
     #[serde(default)]
     frozen: bool,
     last: Option<u64>,
+    updates: Option<[Option<u64>; 2]>,
     learning: bool,
     undo: Option<Rules>,
     evidence: Vec<(u64, i16, u8)>,
 }
 
 pub struct Profile {
+    pub damaged: bool,
     pub behavior: lockme_core::protection::Behavior,
     pub pace: u32,
     pub auto_weak: bool,
@@ -179,6 +185,7 @@ pub struct Profile {
 impl Profile {
     pub fn load(root: &Path, id: &str, now: u64) -> Self {
         let mut data = Self {
+            damaged: false,
             behavior: Default::default(),
             pace: 0,
             auto_weak: true,
@@ -209,18 +216,19 @@ impl Profile {
         data.auto_weak = learned["AutoLock"].as_bool().unwrap_or(true);
         data.auto_near = learned["AutoReturn"].as_bool().unwrap_or(true);
         data.learning = learned["Enabled"].as_bool().unwrap_or(true) && learned["Frozen"] != true;
-        if let Some(saved) =
-            read(&root.join(file)).and_then(|v| serde_json::from_value::<Disk>(v).ok())
+        let path = root.join(file);
+        data.damaged = !matches!(path.try_exists(), Ok(false));
+        if let Some(saved) = read(&path).and_then(|v| serde_json::from_value::<Disk>(v).ok())
             && let Some(rules) = saved.rules.get()
+            && (saved.behavior.is_empty()
+                || lockme_core::protection::Behavior::parse(&saved.behavior).is_some())
+            && matches!(saved.pace, 0 | 3 | 5 | 10)
         {
+            data.damaged = false;
             data.rules = rules;
             data.behavior =
                 lockme_core::protection::Behavior::parse(&saved.behavior).unwrap_or_default();
-            data.pace = if matches!(saved.pace, 3 | 5 | 10) {
-                saved.pace
-            } else {
-                0
-            };
+            data.pace = saved.pace;
             data.auto_weak = saved.auto_weak.unwrap_or(data.auto_weak);
             data.auto_near = saved.auto_near.unwrap_or(data.auto_near);
             data.away = saved.away;
@@ -243,8 +251,12 @@ impl Profile {
                 })
                 .collect();
             data.learner.restore(now, &samples);
-            data.learner
-                .set_last_update(saved.last.filter(|&t| t <= now));
+            data.learner.set_last_updates(
+                saved
+                    .updates
+                    .unwrap_or([saved.last; 2])
+                    .map(|stamp| stamp.filter(|&t| t <= now)),
+            );
             data.learner
                 .set_previous(saved.previous.and_then(Rules::get));
             if saved.frozen {
@@ -252,11 +264,17 @@ impl Profile {
                 data.learner.pause_after_rollback();
             }
         }
+        if data.damaged {
+            data.learning = false;
+        }
         data.learner.set_desk_reference(data.base);
         data
     }
 
     pub fn save(&self, root: &Path, id: &str) -> io::Result<()> {
+        if self.damaged {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         if !valid_id(id) {
             return Ok(());
         }
@@ -288,6 +306,7 @@ impl Profile {
                 previous: self.learner.previous().map(Rules::from),
                 frozen: self.learner.frozen(),
                 last: self.learner.last_update(),
+                updates: Some(self.learner.last_updates()),
                 undo: self.undo.map(Rules::from),
                 learning: self.learning,
                 evidence,
@@ -320,7 +339,11 @@ impl Journal {
         }
     }
     fn start(&mut self, now: u64) -> io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
         fs::create_dir_all(&self.dir)?;
+        if fs::symlink_metadata(&self.dir)?.file_attributes() & 0x400 != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let retention = Duration::from_secs(self.keep * 86400);
         for entry in fs::read_dir(&self.dir)?.flatten() {
             let name = entry.file_name();

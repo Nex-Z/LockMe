@@ -18,6 +18,11 @@ impl Snapshot {
             learn_status: "已记录三组样本，继续观察信号变化".into(),
             options: Options {
                 device_key: "demo0".into(),
+                quality: "最近 2 分钟  ·  120 次采样  ·  最长间隔 1 秒".into(),
+                quality_hint: "广播稳定".into(),
+                learning_detail:
+                    "本设备已积累三类样本。信号变化达到调整条件时，会分别更新离开和返回阈值。"
+                        .into(),
                 mode: "simulate".into(),
                 protection: "仅模拟 · 不执行系统锁屏或解锁".into(),
                 can_protect: true,
@@ -38,9 +43,10 @@ impl Snapshot {
                 probe: "有响应".into(),
                 probe_ms: Some(147),
                 history_lines: vec![
-                    "12-25    14:20    325 个样本      离开 1 次     返回 1 次".into(),
-                    "12-24    19:30    781 个样本      离开 2 次     返回 2 次".into(),
-                    "12-24    10:45    409 个样本      离开 2 次     返回 2 次".into(),
+                    "12-25 14:20 · 样本 325 · 离开 1 · 返回 1".into(),
+                    "12-24 19:30 · 样本 781 · 离开 2 · 返回 2 · 系统锁/解 2/2 · 请求后解锁 1"
+                        .into(),
+                    "12-24 10:45 · 样本 409 · 离开 2 · 返回 2".into(),
                 ],
                 stats: "本轮判定离开 1 次，返回 1 次。".into(),
                 ..Default::default()
@@ -77,12 +83,24 @@ impl Snapshot {
 
     pub(super) fn demo_action(&mut self, cmd: &str) {
         let o = &mut self.options;
+        let cmd = cmd
+            .strip_suffix(&format!(":{}", o.device_key))
+            .unwrap_or(cmd);
         o.feedback = "演示数据 · 不会更改任何系统设置".into();
         match cmd {
             "pause" => self.paused = !self.paused,
             "learning" => self.learning = !self.learning,
             "auto_weak" => o.auto_weak = !o.auto_weak,
             "auto_near" => o.auto_near = !o.auto_near,
+            "reset_learning" => {
+                self.desk_count = 0;
+                self.near_count = 0;
+                self.away_count = 0;
+                self.can_undo = false;
+                self.learn_status = "等待新的走动样本".into();
+                o.learning_detail = "已清空本设备的学习记录，当前阈值保持不变。".into();
+                o.feedback = o.learning_detail.clone();
+            }
             "startup" => o.startup = !o.startup,
             "background" => o.background = !o.background,
             "cal_start" | "cal_retry_near" | "cal_retry_away" => {
