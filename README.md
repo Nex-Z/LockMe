@@ -1,8 +1,25 @@
 # LockMe
 
-> 当前分支为 [Rust 0.10 测试版](rust/README.md)。包括原生蓝牙监听、GPUI 面板、按设备学习、锁屏控制、可选登录组件和开机服务。默认模拟，系统组件需单独确认。真实登录和冷启动仍需隔离实测。参见 [Rust 使用指南](rust/GUIDE.md) 和 [验证范围](rust/VERIFICATION.md)。
+**离开电脑时，让 Windows 自动锁屏。** 在 Windows 中配对一台能持续广播的手机或手表即可开始测试，无需手机端 App。桌面版基于 Rust、Windows 原生蓝牙接口和 GPUI。
 
-下文是 [v0.8.1 桌面版](https://github.com/Nex-Z/LockMe/tree/v0.8.1) 的说明。Rust 版请执行 `.\rust\Build.ps1` 构建，启动 `.\dist\rust\lockme-host.exe`。
+[下载 Windows 11 x64 测试版](https://github.com/Nex-Z/LockMe/releases/tag/v0.11.0-beta.1) · [使用指南](rust/GUIDE.md) · [源码构建](rust/README.md) · [测试记录](rust/VERIFICATION.md) · [安全与恢复](SECURITY.md)
+
+![LockMe 实时面板，使用虚构设备和合成信号](rust/panel-demo.png)
+
+## 三步试用
+
+1. 完整解压 ZIP，双击 `lockme-host.exe`。在「实时检测」选择已配对设备。新设备默认仅模拟，校准可选。
+2. 先让手机熄屏并留在桌上，对照最长广播间隔。再带手机离开并返回，观察曲线、状态和历史记录。离开和返回阈值可以单独固定或学习。
+3. 确认效果合适后，在「保护」选择「离开锁屏 · 手动登录」。关闭面板后仍会检测，托盘菜单可以暂停 15 分钟或彻底退出。
+
+**主动解锁、亮屏解锁和首次开机登录均为实验功能。** 蓝牙信号无法证明本人在场。组件未签名，真实账户登录和冷启动尚未完成端到端验收。仅在有独立登录和恢复方式的测试环境中尝试。桌面暂停、退出和切回模拟都不会关闭单独配置的开机服务。
+
+升级前请保留安装登录组件时使用的原发行包。旧版和 Rust 版可以对照检测，同一时刻只让一个版本接管保护。详见[升级和恢复](rust/GUIDE.md#升级和恢复)。
+
+<details>
+<summary>查看旧版 Windows 桌面程序 v0.8.1 的说明</summary>
+
+以下为 [v0.8.1](https://github.com/Nex-Z/LockMe/tree/v0.8.1) 的 WPF 版文档。
 
 **用已配对手机的蓝牙信号，让 Windows 在你离开时自动锁屏。** 无需手机端 App。可以先在模拟模式观察信号和误判，再决定是否启用真实锁屏。
 
@@ -75,3 +92,5 @@ dotnet run --project .\tests\LockMe.Tests.csproj -c Release -- --ui
 | [tests](tests) | 测试数据、界面检查和本地 CSV 回放 |
 
 进一步阅读 [贡献指南](CONTRIBUTING.md) 和 [早期可行性调研](docs/feasibility.md)。调研记录的是原型前的探索，当前行为以使用指南和代码为准。
+
+</details>
