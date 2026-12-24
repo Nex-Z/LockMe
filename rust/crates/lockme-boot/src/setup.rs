@@ -1,9 +1,10 @@
 use crate::{binding::Target, os::*};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    os::windows::fs::MetadataExt,
-    path::{Path, PathBuf},
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::{Component, Path, PathBuf, Prefix},
     ptr::{null, null_mut},
     thread::sleep,
     time::{Duration, Instant},
@@ -14,12 +15,15 @@ use windows_sys::{
         Foundation::*,
         Security::{
             Authorization::{
-                ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
+                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+                SDDL_REVISION_1, SE_FILE_OBJECT,
             },
-            CreateWellKnownSid, DACL_SECURITY_INFORMATION, SECURITY_MAX_SID_SIZE,
-            WinBuiltinAdministratorsSid,
+            CreateWellKnownSid, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+            SECURITY_MAX_SID_SIZE, WinBuiltinAdministratorsSid,
         },
-        Storage::FileSystem::{CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT},
+        Storage::FileSystem::{
+            CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW,
+        },
         System::{Com::CoTaskMemFree, Registry::*, Services::*},
         UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath},
     },
@@ -28,7 +32,7 @@ use windows_sys::{
 
 const LOCAL_SERVICE: &str = r"NT AUTHORITY\LocalService";
 const DIRECTORY_ACL: &str =
-    "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;LS)";
+    "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;LS)";
 const KEY_ACL: &str = "D:P(A;;KA;;;SY)(A;;KA;;;BA)";
 const SID_TYPE_RESTRICTED: u32 = 3;
 
@@ -218,12 +222,16 @@ pub fn installed() -> bool {
 }
 
 fn canonical_acl(descriptor: *mut std::ffi::c_void) -> Result<String> {
+    canonical_security(descriptor, DACL_SECURITY_INFORMATION)
+}
+
+fn canonical_security(descriptor: *mut std::ffi::c_void, sections: u32) -> Result<String> {
     let mut acl = null_mut();
     unsafe {
         checked(ConvertSecurityDescriptorToStringSecurityDescriptorW(
             descriptor,
             SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
+            sections,
             &mut acl,
             null_mut(),
         ))?;
@@ -287,7 +295,7 @@ fn configure(binding: Option<&[u8]>, enrolled: bool) -> Result<()> {
         "BU".to_owned()
     };
     let [status, target, runtime] = policies(&service_sid(false)?, &reader);
-    let root = Key::open("", KEY_CREATE_SUB_KEY)?;
+    let root = Key::open("", KEY_CREATE_SUB_KEY | KEY_QUERY_VALUE)?;
     create_child(&root, w!("Parameters"), &status)?;
     if let Some(bytes) = binding {
         create_child(&root, w!("Target"), &target)?.write(w!("Binding"), REG_BINARY, bytes)?;
@@ -295,7 +303,8 @@ fn configure(binding: Option<&[u8]>, enrolled: bool) -> Result<()> {
             create_child(&root, w!("Runtime"), &runtime)?;
         }
     }
-    Ok(())
+    // Configuration must be durable before the service becomes automatic.
+    unsafe { success(RegFlushKey(root.0)) }
 }
 
 impl Paths {
@@ -311,13 +320,77 @@ impl Paths {
             CoTaskMemFree(buf.cast());
             PathBuf::from(path.map_err(|_| ERROR_INVALID_DATA)?)
         };
-        if !base.is_absolute() || !exists(&base)? {
+        if !local_path(&base) {
+            return Err(ERROR_BAD_PATHNAME);
+        }
+        let root = base.ancestors().last().ok_or(ERROR_BAD_PATHNAME)?;
+        // DRIVE_FIXED. Reject redirected program folders and ancestor junctions.
+        if unsafe { GetDriveTypeW(wide(root.to_str().ok_or(ERROR_BAD_PATHNAME)?).as_ptr()) } != 3 {
+            return Err(ERROR_BAD_PATHNAME);
+        }
+        for part in base.ancestors() {
+            if !exists(part)? {
+                return Err(ERROR_PATH_NOT_FOUND);
+            }
+        }
+        if !base.is_dir() {
             return Err(ERROR_PATH_NOT_FOUND);
         }
         let dir = base.join("LockMe.Boot");
         let file = dir.join("LockMe.Boot.exe");
         let command = format!("\"{}\" --service", file.display());
         Ok(Self { dir, file, command })
+    }
+
+    fn verify_directory(&self) -> Result<()> {
+        let expected = Descriptor::new(DIRECTORY_ACL)?;
+        let path = wide(self.dir.to_str().ok_or(ERROR_BAD_PATHNAME)?);
+        let sections = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let mut descriptor = null_mut();
+        let mut owner = null_mut();
+        let mut acl = null_mut();
+        // The owner and ACL point into a single LocalAlloc descriptor.
+        unsafe {
+            success(GetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                sections,
+                &mut owner,
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut descriptor,
+            ))?;
+            if descriptor.is_null() {
+                return Err(ERROR_ACCESS_DENIED);
+            }
+            let actual = canonical_security(descriptor, sections);
+            let complete = !owner.is_null() && !acl.is_null();
+            LocalFree(descriptor);
+            if !complete
+                || actual?
+                    != canonical_security(expected.attributes().lpSecurityDescriptor, sections)?
+            {
+                return Err(ERROR_ACCESS_DENIED);
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_image(&self, binary: &[u8]) -> Result<()> {
+        if !exists(&self.file)? || std::env::current_exe().map_err(io_error)? == self.file {
+            return Err(ERROR_ALREADY_EXISTS);
+        }
+        let mut data = Vec::new();
+        File::open(&self.file)
+            .map_err(io_error)?
+            .take(binary.len() as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(io_error)?;
+        if data != binary {
+            return Err(ERROR_ALREADY_EXISTS);
+        }
+        Ok(())
     }
 
     fn remove_image(&self) -> Result<()> {
@@ -333,6 +406,13 @@ impl Paths {
         }
         Err(ERROR_BUSY)
     }
+}
+
+fn local_path(path: &Path) -> bool {
+    let mut parts = path.components();
+    matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && parts.next() == Some(Component::RootDir)
+        && parts.all(|p| matches!(p, Component::Normal(_)))
 }
 
 struct Service(SC_HANDLE);
@@ -390,7 +470,7 @@ impl Service {
     }
 }
 
-pub fn install(binary: &[u8], binding: Option<&[u8]>) -> Result<()> {
+pub fn install(binary: &[u8], binding: Option<&[u8]>, record: impl FnOnce() -> bool) -> Result<()> {
     if !image_valid(binary) {
         return Err(ERROR_BAD_EXE_FORMAT);
     }
@@ -425,11 +505,21 @@ pub fn install(binary: &[u8], binding: Option<&[u8]>) -> Result<()> {
         if !exists(&paths.dir)? {
             return Err(ERROR_PATH_NOT_FOUND);
         }
-        let mut image = File::create_new(&paths.file).map_err(io_error)?;
+        paths.verify_directory()?;
+        if !record() {
+            return Err(ERROR_WRITE_FAULT);
+        }
+        let mut image = File::options()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&paths.file)
+            .map_err(io_error)?;
         copied = true;
         image.write_all(binary).map_err(io_error)?;
         image.sync_all().map_err(io_error)?;
         drop(image);
+        paths.verify_image(binary)?;
         let service = created.insert(manager.create(&paths)?);
         service.restrict()?;
         configure(binding, enrolled)?;
@@ -448,7 +538,33 @@ pub fn install(binary: &[u8], binding: Option<&[u8]>) -> Result<()> {
     result
 }
 
-pub fn uninstall(binary: &[u8]) -> Result<()> {
+#[derive(PartialEq, Debug)]
+enum Removal {
+    Absent,
+    Service,
+    Residue,
+}
+
+fn removal(
+    binary: &[u8],
+    recorded: Option<[u8; 32]>,
+    registered: bool,
+    folder: bool,
+) -> Result<Removal> {
+    if let Some(hash) = recorded
+        && Sha256::digest(binary)[..] != hash
+    {
+        return Err(ERROR_ALREADY_EXISTS);
+    }
+    match (registered, folder) {
+        (false, false) => Ok(Removal::Absent),
+        (true, true) => Ok(Removal::Service),
+        (false, true) if recorded.is_some() => Ok(Removal::Residue),
+        _ => Err(ERROR_ALREADY_EXISTS),
+    }
+}
+
+pub fn uninstall(binary: &[u8], recorded: Option<[u8; 32]>) -> Result<()> {
     if !image_valid(binary) {
         return Err(ERROR_BAD_EXE_FORMAT);
     }
@@ -456,37 +572,42 @@ pub fn uninstall(binary: &[u8]) -> Result<()> {
     let paths = Paths::system()?;
     let dir_present = exists(&paths.dir)?;
     let manager = Service::manager(0)?;
-    let Some(service) =
-        manager.open(SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE)?
-    else {
-        return if dir_present {
-            Err(ERROR_ALREADY_EXISTS)
-        } else {
-            Ok(())
-        };
-    };
-    service.verify(&paths)?;
-    if !dir_present
-        || !exists(&paths.file)?
-        || std::env::current_exe().map_err(io_error)? == paths.file
-    {
-        return Err(ERROR_ALREADY_EXISTS);
+    let service =
+        manager.open(SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE)?;
+    match removal(binary, recorded, service.is_some(), dir_present)? {
+        Removal::Absent => return Ok(()),
+        Removal::Residue => {
+            // Explicit cleanup of an interrupted, tracked install/removal only.
+            // A pending SCM deletion must finish before an orphan is touched.
+            match Key::open("", KEY_QUERY_VALUE) {
+                Err(ERROR_FILE_NOT_FOUND) => (),
+                Ok(_) => return Err(ERROR_ALREADY_EXISTS),
+                Err(e) => return Err(e),
+            }
+            paths.verify_directory()?;
+        }
+        Removal::Service => {
+            let service = service.ok_or(ERROR_SERVICE_DOES_NOT_EXIST)?;
+            service.verify(&paths)?;
+            paths.verify_image(binary)?;
+            service.stop()?;
+            service.verify(&paths)?;
+            service.delete()?;
+        }
     }
-    let mut data = Vec::new();
-    File::open(&paths.file)
-        .map_err(io_error)?
-        .take(binary.len() as u64 + 1)
-        .read_to_end(&mut data)
-        .map_err(io_error)?;
-    if data != binary {
-        return Err(ERROR_ALREADY_EXISTS);
+    if exists(&paths.dir)? && exists(&paths.file)? {
+        paths.verify_image(binary)?;
+        paths.remove_image()?;
     }
-    service.stop()?;
-    service.delete()?;
-    drop(service);
-    paths.remove_image()?;
     match fs::remove_dir(&paths.dir) {
-        Err(e) if e.kind() != io::ErrorKind::DirectoryNotEmpty => Err(io_error(e)),
+        Err(e)
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound
+            ) =>
+        {
+            Err(io_error(e))
+        }
         _ => Ok(()),
     }
 }
@@ -495,6 +616,44 @@ pub fn uninstall(binary: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn missing_service_requires_a_tracked_matching_build_for_file_cleanup() {
+        let bytes = b"synthetic boot service";
+        let digest = Some(Sha256::digest(bytes).into());
+        assert_eq!(removal(bytes, None, false, false), Ok(Removal::Absent));
+        assert_eq!(removal(bytes, None, true, true), Ok(Removal::Service));
+        assert_eq!(removal(bytes, digest, true, true), Ok(Removal::Service));
+        assert_eq!(removal(bytes, digest, false, true), Ok(Removal::Residue));
+        assert_eq!(removal(bytes, None, false, true), Err(ERROR_ALREADY_EXISTS));
+        assert_eq!(
+            removal(bytes, digest, true, false),
+            Err(ERROR_ALREADY_EXISTS)
+        );
+        for registered in [true, false] {
+            for folder in [true, false] {
+                assert_eq!(
+                    removal(b"different build", digest, registered, folder),
+                    Err(ERROR_ALREADY_EXISTS)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_local_absolute_drive_paths_are_eligible_for_inspection() {
+        assert!(local_path(Path::new(r"C:\Program Files\LockMe.Boot")));
+        for invalid in [
+            r"C:unrooted",
+            r"..\escape",
+            r"C:\first\..\second",
+            r"\\server\share\programs",
+            r"\\?\C:\Program Files",
+            r"\relative",
+        ] {
+            assert!(!local_path(Path::new(invalid)));
+        }
+    }
 
     fn target() -> Value {
         json!({
@@ -580,7 +739,7 @@ mod tests {
         let owner = "S-1-5-21-11-22-33-1001";
         let [report, target, ready] = policies(service, owner);
         for policy in [DIRECTORY_ACL, &report, &target, &ready] {
-            assert!(policy.starts_with("D:P"));
+            assert!(policy.contains("D:P"));
             let desc = Descriptor::new(policy).unwrap();
             assert!(
                 canonical_acl(desc.attributes().lpSecurityDescriptor)

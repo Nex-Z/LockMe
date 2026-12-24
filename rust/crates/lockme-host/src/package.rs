@@ -1,8 +1,8 @@
-use lockme_platform::{CLASS, reg::Key};
+use lockme_platform::{CLASS, reg::Key, wide};
 use sha2::{Digest, Sha256};
 use std::{
     os::windows::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
 };
 #[cfg(bundled)]
 pub static PROVIDER: &[u8] =
@@ -14,6 +14,40 @@ pub static PROVIDER: &[u8] = &[];
 #[cfg(not(bundled))]
 pub static BOOT: &[u8] = &[];
 pub const TITLE: &str = "LockMe Rust";
+
+fn drive_root(path: &Path) -> Option<&str> {
+    let mut parts = path.components();
+    if !matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        || parts.next() != Some(Component::RootDir)
+        || parts.any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return None;
+    }
+    path.ancestors().last()?.to_str()
+}
+
+// Installed checks must use the same local, non-redirected path rules as
+// elevated setup. Check parent segments before looking below any of them.
+pub fn local(path: &Path) -> bool {
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW},
+        System::WindowsProgramming::DRIVE_FIXED,
+    };
+    let Some(root) = drive_root(path) else {
+        return false;
+    };
+    if unsafe { GetDriveTypeW(wide(root).as_ptr()) } != DRIVE_FIXED {
+        return false;
+    }
+    path.ancestors()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .all(|p| {
+            p.symlink_metadata()
+                .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        })
+}
 pub fn program_files() -> Option<PathBuf> {
     use windows_sys::Win32::{
         System::Com::CoTaskMemFree,
@@ -53,11 +87,12 @@ fn check(path: &Path, title: &str, expected: &str) -> Option<bool> {
     {
         return None;
     }
-    for p in [path, path.parent()?] {
-        let meta = p.symlink_metadata().ok()?;
-        if meta.file_attributes() & 0x400 != 0 || meta.len() > 32 * 1024 * 1024 {
-            return None;
-        }
+    if !local(path) {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || !(1..=32 * 1024 * 1024).contains(&meta.len()) {
+        return None;
     }
     Some(format!("{:X}", Sha256::digest(std::fs::read(path).ok()?)) == expected)
 }
@@ -76,4 +111,25 @@ pub fn legacy() -> bool {
             "ADF824327FA6E27A9C5B7E7A7143659789AE96252F32E2B94429C11242BCA43F",
         ) == Some(true)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_conventional_absolute_local_paths_are_inspected() {
+        assert_eq!(
+            drive_root(Path::new(r"D:\Programs\LockMe\host.exe")),
+            Some("D:\\")
+        );
+        for path in [
+            r"D:host.exe",
+            r"..\host.exe",
+            r"D:\one\..\host.exe",
+            r"\\server\share\host.exe",
+            r"\\?\D:\host.exe",
+        ] {
+            assert_eq!(drive_root(Path::new(path)), None);
+        }
+    }
 }

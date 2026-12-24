@@ -49,10 +49,12 @@ fn marker() -> String {
 fn owned(account: &Account) -> Result<Key> {
     let key = Key::machine(APPROVAL, true).ok_or(Enrollment)?;
     if key.text("Owner").as_ref() != Some(&account.sid)
-        || key.text("RustPackage") != Some(marker())
         || key.text("RustProduct").as_deref() != Some(TITLE)
     {
         return Err(Enrollment);
+    }
+    if key.text("RustPackage") != Some(marker()) {
+        return Err(Version);
     }
     Ok(key)
 }
@@ -67,7 +69,7 @@ impl Plan {
             return Err(Conflict);
         }
         if cmd == Command::Enroll {
-            if Key::machine(APPROVAL, false).is_some() || paths.occupied()? {
+            if native::key_counts(APPROVAL)?.is_some() || paths.occupied()? {
                 return Err(Conflict);
             }
             return Ok(Self {
@@ -81,6 +83,9 @@ impl Plan {
         let boot = key.number("Boot") == Some(1);
         if cmd == Command::Boot {
             let binding = Binding::approved(&d.ok_or(Failure::Device)?.id).ok_or(Enrollment)?;
+            if key.number("RustService") == Some(1) {
+                return Err(Recovery);
+            }
             if boot || lockme_boot::installed() {
                 return Err(Conflict);
             }
@@ -130,17 +135,21 @@ impl Plan {
                 let d = d.ok_or(Failure::Device)?;
                 let payload = target(d, rules, &id)?;
                 let key = owned(account)?;
-                lockme_boot::install(BOOT, Some(&payload)).map_err(|_| Service)?;
-                if !lockme_boot::installed()
-                    || !Binding::approved(&d.id).is_some_and(|b| b.id == id && !b.boot)
-                    || !key.set_number("RustService", 1)
-                    || !key.set_number("Boot", 1)
-                {
-                    lockme_boot::uninstall(BOOT).map_err(|_| Recovery)?;
-                    key.set_number("RustService", 0);
-                    return Err(Service);
-                }
-                Ok(())
+                commit_service(
+                    |record| lockme_boot::install_tracked(BOOT, Some(&payload), record).is_ok(),
+                    || {
+                        key.set_bytes("RustBootPackage", &Sha256::digest(BOOT))
+                            && key.set_number("RustService", 1)
+                            && native::flush_approval().is_ok()
+                    },
+                    || {
+                        lockme_boot::installed()
+                            && Binding::approved(&d.id).is_some_and(|b| b.id == id && !b.boot)
+                            && key.set_number("Boot", 1)
+                            && native::flush_approval().is_ok()
+                    },
+                    || remove_boot(&key),
+                )
             }
             Command::BootRemove => remove_boot(&owned(account)?),
         }
@@ -159,14 +168,46 @@ pub(super) fn target(d: &Device, rules: Policy, id: &[u8; 16]) -> Result<Vec<u8>
     serde_json::to_vec(&config).map_err(|_| Service)
 }
 
+fn commit_service(
+    install: impl FnOnce(&mut dyn FnMut() -> bool) -> bool,
+    record: impl Fn() -> bool,
+    activate: impl FnOnce() -> bool,
+    rollback: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // An install failure can also mean a conflicting service. Never call
+    // uninstall in that case. Retain the journal for explicit recovery.
+    let mut recorded = false;
+    let installed = install(&mut || {
+        recorded = record();
+        recorded
+    });
+    if !installed {
+        return Err(if recorded { Recovery } else { Service });
+    }
+    if !recorded || !activate() {
+        rollback().map_err(|_| Recovery)?;
+        return Err(Service);
+    }
+    Ok(())
+}
+
 fn remove_boot(key: &Key) -> Result<()> {
-    if !key.set_number("Boot", 0) {
+    if !key.set_number("Boot", 0) || !key.set_number("RustService", 1) {
         return Err(Recovery);
     }
-    lockme_boot::uninstall(BOOT).map_err(|_| Service)?;
-    key.set_number("RustService", 0)
-        .then_some(())
-        .ok_or(Recovery)
+    native::flush_approval()?;
+    let recorded = key
+        .bytes("RustBootPackage", 32)
+        .map(|bytes| <[u8; 32]>::try_from(bytes).map_err(|_| Recovery))
+        .transpose()?;
+    if recorded.is_some_and(|digest| digest[..] != Sha256::digest(BOOT)[..]) {
+        return Err(Version);
+    }
+    lockme_boot::uninstall_tracked(BOOT, recorded).map_err(|_| Service)?;
+    if !key.set_number("RustService", 0) {
+        return Err(Recovery);
+    }
+    native::flush_approval()
 }
 
 fn revoke(account: &Account) -> Result<()> {
@@ -174,16 +215,18 @@ fn revoke(account: &Account) -> Result<()> {
     if !key.set_number("State", 0) {
         return Err(Recovery);
     }
+    native::flush_approval()?;
     if key.bytes("Ticket", 4096).is_some() && !key.delete("Ticket") {
         return Err(Recovery);
     }
     if !Key::remove_empty(PRIVATE) {
         return Err(Recovery);
     }
+    native::flush_approval()?;
     if key.number("Boot") == Some(1) || key.number("RustService") == Some(1) {
         remove_boot(&key)?;
     }
-    Paths::new()?.uninstall()?;
+    Paths::new()?.uninstall(key.number("RustInstalling") == Some(1))?;
     drop(key);
     Key::remove_empty(APPROVAL).then_some(()).ok_or(Recovery)
 }
@@ -248,9 +291,8 @@ impl Paths {
 
     fn occupied(&self) -> Result<bool> {
         Ok(exists(&self.dir)?
-            || [&self.class, &self.cp]
-                .iter()
-                .any(|p| Key::machine(p, false).is_some()))
+            || native::key_counts(&self.class)?.is_some()
+            || native::key_counts(&self.cp)?.is_some())
     }
 
     fn same_file(&self) -> bool {
@@ -260,7 +302,7 @@ impl Paths {
             && fs::read(&self.file).is_ok_and(|x| x == PROVIDER)
     }
 
-    fn uninstall(&self) -> Result<()> {
+    fn uninstall(&self, interrupted: bool) -> Result<()> {
         let present = exists(&self.dir)?;
         let dll = present && exists(&self.file)?;
         if dll && !self.same_file() {
@@ -270,19 +312,28 @@ impl Paths {
         // remaining value still identifies this exact package and location.
         let names = [&self.cp, &self.inproc, &self.class];
         let mut owned = Vec::new();
+        let mut has_inproc = false;
         for name in names {
-            if let Some(key) = Key::machine(name, false) {
+            if let Some(counts) = native::key_counts(name)? {
+                let key = Key::machine(name, false).ok_or(Recovery)?;
                 let expected = if name == &self.inproc {
                     self.file.to_str().ok_or(Package)?
                 } else {
                     TITLE
                 };
+                let is_inproc = name == &self.inproc;
                 if key.text("").as_deref() != Some(expected)
-                    || (name == &self.inproc
-                        && key.text("ThreadingModel").as_deref() != Some("Apartment"))
+                    || !registration_shape(
+                        counts,
+                        name == &self.class && has_inproc,
+                        is_inproc,
+                        key.text("ThreadingModel").as_deref(),
+                        interrupted && dll,
+                    )
                 {
                     return Err(Recovery);
                 }
+                has_inproc |= is_inproc;
                 owned.push(name);
             }
         }
@@ -294,11 +345,33 @@ impl Paths {
         if dll {
             fs::remove_file(&self.file).map_err(|_| Recovery)?;
         }
-        if present {
-            fs::remove_dir(&self.dir).map_err(|_| Recovery)?;
+        if present
+            && let Err(e) = fs::remove_dir(&self.dir)
+            && !matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound)
+        {
+            return Err(Recovery);
         }
         Ok(())
     }
+}
+
+fn registration_shape(
+    (children, values): (u32, u32),
+    has_inproc_child: bool,
+    inproc: bool,
+    apartment: Option<&str>,
+    interrupted: bool,
+) -> bool {
+    // RegDeleteKeyExW removes *all* values. The caller has already matched
+    // the unnamed value. Preserve extra data or any unrecognized subtree.
+    if children != u32::from(has_inproc_child) {
+        return false;
+    }
+    if !inproc {
+        return values == 1;
+    }
+    (values == 2 && apartment == Some("Apartment"))
+        || (interrupted && values == 1 && apartment.is_none())
 }
 
 fn register(account: &Account, d: &Device, id: [u8; 16], secret: Sealed) -> Result<()> {
@@ -318,6 +391,7 @@ fn register(account: &Account, d: &Device, id: [u8; 16], secret: Sealed) -> Resu
             || !key.set_text("Owner", &account.sid)
             || !key.set_text("RustProduct", TITLE)
             || !key.set_text("RustPackage", &marker())
+            || !key.set_number("RustInstalling", 1)
             || !native::registry_acl(APPROVAL, &public)
             || !key.set_number("Account", account.kind)
             || !key.set_text("Device", &d.id)
@@ -326,6 +400,8 @@ fn register(account: &Account, d: &Device, id: [u8; 16], secret: Sealed) -> Resu
         {
             return Err(Registration);
         }
+        // Persist ownership before creating the private key or any artifacts.
+        native::flush_approval()?;
         let vault = Key::create(PRIVATE, Some(&private)).ok_or(Registration)?;
         keys.push(PRIVATE);
         if !native::registry_acl(PRIVATE, &private)
@@ -377,11 +453,12 @@ fn register(account: &Account, d: &Device, id: [u8; 16], secret: Sealed) -> Resu
         if !package::installed()
             || lockme_platform::session::locked() != Some(false)
             || Account::interactive().as_ref() != Some(account)
+            || !key.set_number("RustInstalling", 0)
             || !key.set_number("State", 1)
         {
             return Err(Registration);
         }
-        Ok(())
+        native::flush_approval()
     })();
     if result.is_ok() {
         return result;
@@ -389,6 +466,9 @@ fn register(account: &Account, d: &Device, id: [u8; 16], secret: Sealed) -> Resu
 
     // Unwind only objects created in this attempt. Never remove an existing
     // registry subtree or any file an earlier installation left behind.
+    // A final flush failure can happen after activation was written.
+    // Disable the key before rollback, even if normal cleanup also fails.
+    key.set_number("State", 0);
     key.delete("Ticket");
     drop(key);
     if rollback(keys, Key::remove_empty, || {
@@ -417,6 +497,106 @@ fn rollback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn service_activation_is_last_and_follows_persistent_ownership() {
+        let events = RefCell::new(Vec::new());
+        let result = commit_service(
+            |record| {
+                assert!(record());
+                events.borrow_mut().push("install");
+                true
+            },
+            || {
+                events.borrow_mut().push("persist");
+                true
+            },
+            || {
+                events.borrow_mut().push("activate");
+                true
+            },
+            || panic!("successful installation must not be unwound"),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(*events.borrow(), ["persist", "install", "activate"]);
+    }
+
+    #[test]
+    fn failed_setup_does_not_remove_a_conflict_or_enable_an_orphan() {
+        let never = || panic!("activation without a complete installation");
+        let keep = || panic!("do not delete an existing or unverified service");
+        assert_eq!(commit_service(|_| false, never, never, keep), Err(Service));
+        assert_eq!(
+            commit_service(|record| record(), || false, never, keep),
+            Err(Service)
+        );
+        assert_eq!(
+            commit_service(
+                |record| {
+                    assert!(record());
+                    false
+                },
+                || true,
+                never,
+                keep
+            ),
+            Err(Recovery)
+        );
+        let rolled_back = std::cell::Cell::new(false);
+        assert_eq!(
+            commit_service(
+                |record| record(),
+                || true,
+                || false,
+                || {
+                    rolled_back.set(true);
+                    Ok(())
+                }
+            ),
+            Err(Service)
+        );
+        assert!(rolled_back.get());
+        assert_eq!(
+            commit_service(|record| record(), || true, || false, || Err(Service)),
+            Err(Recovery)
+        );
+    }
+
+    #[test]
+    fn preserve_foreign_registry_data_and_allow_only_known_partial_writes() {
+        assert!(registration_shape((0, 1), false, false, None, false)); // provider title
+        assert!(registration_shape((1, 1), true, false, None, false)); // class with InprocServer32
+        assert!(registration_shape(
+            (0, 2),
+            false,
+            true,
+            Some("Apartment"),
+            false
+        ));
+        assert!(!registration_shape((0, 1), false, true, None, false));
+        assert!(registration_shape((0, 1), false, true, None, true));
+        for interrupted in [true, false] {
+            assert!(!registration_shape((1, 1), false, false, None, interrupted));
+            assert!(!registration_shape((2, 1), true, false, None, interrupted));
+            assert!(!registration_shape((0, 2), false, false, None, interrupted));
+            assert!(!registration_shape(
+                (0, 3),
+                false,
+                true,
+                Some("Apartment"),
+                interrupted
+            ));
+            assert!(!registration_shape(
+                (0, 2),
+                false,
+                true,
+                Some("Both"),
+                interrupted
+            ));
+            assert!(!registration_shape((0, 2), false, true, None, interrupted));
+        }
+    }
 
     #[test]
     fn rollback_drops_private_data_and_keeps_ownership_for_retries() {

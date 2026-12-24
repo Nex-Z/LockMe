@@ -6,8 +6,8 @@ use lockme_platform::{
 };
 use std::{
     fs,
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::{Component, Path, Prefix},
+    os::windows::fs::OpenOptionsExt,
+    path::Path,
     ptr::{null, null_mut},
 };
 use windows_sys::{
@@ -17,14 +17,18 @@ use windows_sys::{
             Authorization::*, Credentials::*, DACL_SECURITY_INFORMATION,
             OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         },
-        Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, GetDriveTypeW},
+        Storage::FileSystem::FILE_SHARE_READ,
         System::{
             Com::{
                 COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
             },
+            Registry::{
+                HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, RegCloseKey,
+                RegFlushKey, RegOpenKeyExW, RegQueryInfoKeyW,
+            },
             SystemInformation::GetSystemDirectoryW,
             Threading::*,
-            WindowsProgramming::{DRIVE_FIXED, GetUserNameW},
+            WindowsProgramming::GetUserNameW,
         },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
@@ -47,27 +51,64 @@ pub(super) fn exclusive() -> Result<Handle> {
 }
 
 pub(super) fn local(path: &Path) -> Result<()> {
-    let mut parts = path.components();
-    let Some(Component::Prefix(p)) = parts.next() else {
-        return Err(Package);
-    };
-    if !matches!(p.kind(), Prefix::Disk(_))
-        || parts.next() != Some(Component::RootDir)
-        || parts.any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(Package);
-    }
-    let root = path.ancestors().last().ok_or(Package)?;
-    if unsafe { GetDriveTypeW(wide(root.to_str().ok_or(Package)?).as_ptr()) } != DRIVE_FIXED {
-        return Err(Package);
-    }
-    for p in path.ancestors() {
-        let m = p.symlink_metadata().map_err(|_| Package)?;
-        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(Package);
+    crate::package::local(path).then_some(()).ok_or(Package)
+}
+
+// The platform's optional key reader intentionally hides the reason a read
+// failed. Cleanup must distinguish an absent key from a denied or broken one.
+fn query<T>(path: &str, inspect: impl FnOnce(HKEY) -> Result<T>) -> Result<Option<T>> {
+    let mut key = null_mut();
+    unsafe {
+        match RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            wide(path).as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+            &mut key,
+        ) {
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            ERROR_SUCCESS => (),
+            _ => return Err(Recovery),
         }
+        let result = inspect(key);
+        RegCloseKey(key);
+        result.map(Some)
     }
-    Ok(())
+}
+
+pub(super) fn flush_approval() -> Result<()> {
+    query(lockme_platform::APPROVAL, |key| {
+        // Explicitly persist only at infrequent installation/revocation boundaries.
+        (unsafe { RegFlushKey(key) } == ERROR_SUCCESS)
+            .then_some(())
+            .ok_or(Recovery)
+    })?
+    .ok_or(Recovery)
+}
+
+pub(super) fn key_counts(path: &str) -> Result<Option<(u32, u32)>> {
+    query(path, |key| {
+        let (mut children, mut values) = (0, 0);
+        let error = unsafe {
+            RegQueryInfoKeyW(
+                key,
+                null_mut(),
+                null_mut(),
+                null(),
+                &mut children,
+                null_mut(),
+                null_mut(),
+                &mut values,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        (error == ERROR_SUCCESS)
+            .then_some((children, values))
+            .ok_or(Recovery)
+    })
 }
 
 pub(super) fn launch(arguments: &str) -> Result<i32> {
