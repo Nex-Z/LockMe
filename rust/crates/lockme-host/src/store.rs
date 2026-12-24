@@ -34,12 +34,40 @@ fn read(path: &Path) -> Option<Value> {
 }
 
 fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let temp = path.with_extension("json.tmp");
-    let mut f = File::create(&temp)?;
-    f.write_all(&serde_json::to_vec(value)?)?;
-    f.sync_data()?;
-    drop(f);
-    fs::rename(temp, path)
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut f = File::create_new(&temp)?;
+    let result = (|| {
+        f.write_all(&serde_json::to_vec(value)?)?;
+        f.sync_data()?;
+        drop(f);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Settings {
+    pub background: bool,
+    pub keep_days: u64,
+}
+impl Settings {
+    pub fn load(root: &Path, default_days: u64) -> Self {
+        let path = root.join("desktop.json");
+        let legacy = read(&root.parent().unwrap().join("settings.json")).unwrap_or_default();
+        read(&path)
+            .and_then(|v| serde_json::from_value::<Self>(v).ok())
+            .filter(|s| s.keep_days <= 90)
+            .unwrap_or_else(|| Self {
+                background: legacy["Background"].as_bool().unwrap_or(true),
+                keep_days: if path.exists() { 0 } else { default_days },
+            })
+    }
+    pub fn save(&self, root: &Path) -> bool {
+        write(&root.join("desktop.json"), self).is_ok()
+    }
 }
 
 pub fn preferences(root: &Path) -> (String, u64) {
@@ -119,8 +147,16 @@ impl Rules {
 struct Disk {
     rules: Rules,
     #[serde(default)]
+    behavior: String,
+    #[serde(default)]
+    pace: u32,
+    auto_weak: Option<bool>,
+    auto_near: Option<bool>,
+    #[serde(default)]
     away: bool,
     previous: Option<Rules>,
+    #[serde(default)]
+    frozen: bool,
     last: Option<u64>,
     learning: bool,
     undo: Option<Rules>,
@@ -128,6 +164,10 @@ struct Disk {
 }
 
 pub struct Profile {
+    pub behavior: lockme_core::protection::Behavior,
+    pub pace: u32,
+    pub auto_weak: bool,
+    pub auto_near: bool,
     pub rules: Policy,
     pub away: bool,
     pub base: Policy,
@@ -139,6 +179,10 @@ pub struct Profile {
 impl Profile {
     pub fn load(root: &Path, id: &str, now: u64) -> Self {
         let mut data = Self {
+            behavior: Default::default(),
+            pace: 0,
+            auto_weak: true,
+            auto_near: true,
             rules: Policy::default(),
             away: false,
             base: Policy::default(),
@@ -162,12 +206,23 @@ impl Profile {
             })
             .unwrap_or_default();
         data.rules = data.base;
+        data.auto_weak = learned["AutoLock"].as_bool().unwrap_or(true);
+        data.auto_near = learned["AutoReturn"].as_bool().unwrap_or(true);
         data.learning = learned["Enabled"].as_bool().unwrap_or(true) && learned["Frozen"] != true;
         if let Some(saved) =
             read(&root.join(file)).and_then(|v| serde_json::from_value::<Disk>(v).ok())
             && let Some(rules) = saved.rules.get()
         {
             data.rules = rules;
+            data.behavior =
+                lockme_core::protection::Behavior::parse(&saved.behavior).unwrap_or_default();
+            data.pace = if matches!(saved.pace, 3 | 5 | 10) {
+                saved.pace
+            } else {
+                0
+            };
+            data.auto_weak = saved.auto_weak.unwrap_or(data.auto_weak);
+            data.auto_near = saved.auto_near.unwrap_or(data.auto_near);
             data.away = saved.away;
             data.undo = saved.undo.and_then(Rules::get);
             data.learning = saved.learning;
@@ -192,6 +247,10 @@ impl Profile {
                 .set_last_update(saved.last.filter(|&t| t <= now));
             data.learner
                 .set_previous(saved.previous.and_then(Rules::get));
+            if saved.frozen {
+                data.learning = false;
+                data.learner.pause_after_rollback();
+            }
         }
         data.learner.set_desk_reference(data.base);
         data
@@ -221,8 +280,13 @@ impl Profile {
             &root.join(format!("{id}.json")),
             &Disk {
                 rules: self.rules.into(),
+                behavior: self.behavior.label().to_owned(),
+                pace: self.pace,
+                auto_weak: Some(self.auto_weak),
+                auto_near: Some(self.auto_near),
                 away: self.away,
                 previous: self.learner.previous().map(Rules::from),
+                frozen: self.learner.frozen(),
                 last: self.learner.last_update(),
                 undo: self.undo.map(Rules::from),
                 learning: self.learning,
@@ -241,6 +305,11 @@ pub struct Journal {
 }
 
 impl Journal {
+    pub fn set_retention(&mut self, days: u64) {
+        self.keep = days.min(90);
+        self.file = None;
+        self.failed = false;
+    }
     pub fn new(root: &Path, keep: u64) -> Self {
         Self {
             dir: root.join("logs"),

@@ -32,6 +32,15 @@ pub struct Presence {
 }
 
 impl Presence {
+    /// Resume only a completed simulated departure. Never restore hits or OS authorization.
+    pub fn resume(policy: Policy, mode: Mode, away: bool) -> Result<Self, PolicyError> {
+        let mut detector = Self::new(policy, mode)?;
+        if away {
+            detector.phase = Phase::Away;
+        }
+        Ok(detector)
+    }
+
     pub fn new(policy: Policy, mode: Mode) -> Result<Self, PolicyError> {
         Ok(Self {
             policy: policy.validate()?,

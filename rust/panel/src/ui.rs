@@ -1,8 +1,11 @@
-use crate::{Panel, chart};
-use gpui::{
-    Context, Div, FontWeight, KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px,
-    rgb,
+mod learning;
+mod pages;
+mod protection;
+use crate::{
+    Panel, chart,
+    controls::{Page, mode_title},
 };
+use gpui::{Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) const BLUE: u32 = 0x2362dc;
 pub(super) const TEAL: u32 = 0x078678;
@@ -72,19 +75,20 @@ fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<
     if !enabled {
         return base.opacity(0.46);
     }
-    let key = cmd.clone();
+    // GPUI translates Enter and Space into clicks on key-up. Dispatching
+    // these manually on key-down would toggle the same option twice.
     base.focusable()
         .tab_stop(true)
         .cursor_pointer()
         .shadow_xs()
         .hover(|s| s.bg(rgb(LIGHT)).border_color(rgb(0xabcaef)))
         .active(|s| s.opacity(0.77))
-        .focus(|s| s.border_color(rgb(BLUE)))
-        .on_click(cx.listener(move |panel, _, _, cx| panel.send(&cmd, cx)))
-        .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
-            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                panel.send(&key, cx);
-                cx.stop_propagation();
+        .focus(|s| s.border_2().border_color(rgb(0x112d60)))
+        .on_click(cx.listener(move |panel, _, window, cx| {
+            let page = panel.page;
+            panel.send(&cmd, cx);
+            if page != panel.page {
+                window.focus(&panel.keyboard.active_tab);
             }
         }))
 }
@@ -100,10 +104,55 @@ fn button(cx: &mut Context<Panel>, cmd: &str, text: &'static str, enabled: bool)
 impl Panel {
     fn header(&self, cx: &mut Context<Self>, compact: bool) -> Div {
         let s = &self.state;
+        let mode = &s.options.mode;
+        let (status, fg, bg) = if self.demo {
+            ("演示数据", AMBER, 0xfff0de)
+        } else if mode.is_empty() {
+            ("等待后台", MUTED, 0xeaf0f7)
+        } else if s.options.armed {
+            (mode_title(mode), TEAL, 0xdff6f0)
+        } else if mode == "simulate" && s.protection_notice().is_none() {
+            ("仅模拟", MUTED, 0xeaf0f7)
+        } else {
+            ("保护未就绪", AMBER, 0xfff0de)
+        };
+        let mut tabs = row()
+            .flex_none()
+            .h(px(35.))
+            .gap(px(2.))
+            .bg(rgb(0xeaf0f7))
+            .p(px(3.))
+            .rounded(px(9.));
+        for (cmd, page) in [
+            ("@live", Page::Live),
+            ("@protection", Page::Protection),
+            ("@learning", Page::Learning),
+            ("@history", Page::History),
+            ("@settings", Page::Settings),
+        ] {
+            let active = self.request.is_none()
+                && (self.page == page
+                    || (page == Page::Settings && matches!(self.page, Page::Rules | Page::Help)));
+            let tab = button(cx, cmd, page.name(), self.request.is_none())
+                .px(px(if compact { 9. } else { 13. }))
+                .h(px(29.))
+                .shadow_none()
+                .border_color(gpui::transparent_black())
+                .bg(gpui::transparent_black())
+                .text_color(rgb(MUTED))
+                .when(active, |d| {
+                    d.track_focus(&self.keyboard.active_tab)
+                        .shadow_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(rgb(0xffffff))
+                        .text_color(rgb(BLUE))
+                });
+            tabs = tabs.child(tab);
+        }
         row()
             .flex_none()
             .h(px(if compact { 46. } else { 59. }))
-            .px(px(19.))
+            .px(px(if compact { 11. } else { 19. }))
             .bg(rgb(0xfcfdff))
             .border_b_1()
             .border_color(rgb(0xcdd9e9))
@@ -119,17 +168,10 @@ impl Panel {
                     .child(icon("\u{e72e}", 0xffffff)),
             )
             .child(strong("LockMe", 20.).font_family("Segoe UI").flex_none())
-            .child(status_chip(
-                if self.demo {
-                    "演示数据"
-                } else {
-                    "仅模拟"
-                },
-                AMBER,
-                0xfff0de,
-            ))
-            .child(label("不执行系统锁屏或解锁", 12., MUTED).flex_1())
-            .child(button(cx, "logs", "打开日志", !self.demo))
+            .child(div().w(px(if compact { 0. } else { 9. })))
+            .child(tabs)
+            .child(div().flex_1())
+            .child(status_chip(status, fg, bg))
             .child(
                 button(
                     cx,
@@ -139,7 +181,7 @@ impl Panel {
                     } else {
                         "暂停检测"
                     },
-                    s.selected >= 0,
+                    (s.selected >= 0 || s.paused) && self.request.is_none(),
                 )
                 .w(px(95.))
                 .h(px(34.))
@@ -158,7 +200,7 @@ impl Panel {
         } else {
             (s.weak, "离开", AMBER, "weak:-1", "weak:+1")
         };
-        let on = s.selected >= 0;
+        let on = s.selected >= 0 && !s.options.calibrating;
         row()
             .justify_between()
             .h(px(33.))
@@ -203,12 +245,14 @@ impl Panel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.keyboard.device_scroll)
             .gap(px(6.))
             .px(px(2.))
             .py(px(3.));
         for (index, device) in s.devices.iter().enumerate() {
             let active = s.selected == index as i32;
             let item = interactive(cx, format!("select:{index}"), true)
+                .track_focus(&self.keyboard.devices[index])
                 .flex_none()
                 .w_full()
                 .h(px(if compact { 41. } else { 48. }))
@@ -268,7 +312,7 @@ impl Panel {
             )
             .child(self.threshold(cx, true))
             .child(self.threshold(cx, false))
-            .child(button(cx, "reset", "恢复基线阈值", s.selected >= 0).text_color(rgb(BLUE)))
+            .child(button(cx, "@rules", "更多判定参数", true).text_color(rgb(BLUE)))
             .child(
                 div()
                     .flex()
@@ -318,10 +362,17 @@ impl Panel {
         } else {
             s.device.clone()
         };
+        let notice = s.protection_notice().filter(|text| text != &s.status);
+        let separate = notice.is_some() && !self.demo;
         card()
             .flex_none()
-            .h(px(if compact { 68. } else { 92. }))
+            .h(px(match (compact, separate) {
+                (true, true) => 82.,
+                (true, false) => 68.,
+                _ => 92.,
+            }))
             .when(compact, |d| d.p(px(8.)))
+            .when(!compact && separate, |d| d.py(px(10.)))
             .flex_row()
             .items_center()
             .gap(px(if compact { 7. } else { 13. }))
@@ -329,7 +380,13 @@ impl Panel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(if compact { 3. } else { 7. }))
+                    .gap(px(if separate {
+                        2.
+                    } else if compact {
+                        3.
+                    } else {
+                        7.
+                    }))
                     .flex_1()
                     .min_w_0()
                     .child(
@@ -338,7 +395,19 @@ impl Panel {
                             .child(strong(device, if compact { 17. } else { 21. }).min_w_0())
                             .child(status_chip(phase, fg, bg)),
                     )
-                    .child(label(s.status.clone(), 12., MUTED)),
+                    .when(!self.demo || notice.is_none(), |d| {
+                        d.child(label(s.status.clone(), 12., MUTED).line_height(px(16.)))
+                    })
+                    .when_some(notice, |d, text| {
+                        let color = if self.demo {
+                            MUTED
+                        } else if s.options.armed {
+                            BLUE
+                        } else {
+                            AMBER
+                        };
+                        d.child(label(text.to_owned(), 12., color).line_height(px(16.)))
+                    }),
             )
             .child(div().flex_none().w(px(1.)).h(px(41.)).bg(rgb(LINE)))
             .child(metric("平滑信号", signal(s.filtered), "dBm"))
@@ -350,7 +419,9 @@ impl Panel {
         let s = &self.state;
         let on = s.selected >= 0;
         let marking = !s.mark.is_empty();
-        let info = if marking {
+        let info = if s.options.calibrating {
+            s.options.calibration.clone()
+        } else if marking {
             s.mark.clone()
         } else if !on {
             "选择设备后可开始标记".into()
@@ -389,7 +460,7 @@ impl Panel {
                             } else {
                                 "启用学习"
                             },
-                            on,
+                            on && !s.options.calibrating,
                         )
                         .text_size(px(12.))
                         .h(px(26.))
@@ -424,9 +495,14 @@ impl Panel {
                             .text_color(rgb(BLUE)),
                     )
                     .child(
-                        button(cx, "undo", "撤销调整", on && s.can_undo)
-                            .flex_1()
-                            .px_0(),
+                        button(
+                            cx,
+                            "undo",
+                            "撤销调整",
+                            on && s.can_undo && !s.options.calibrating,
+                        )
+                        .flex_1()
+                        .px_0(),
                     ),
             )
     }
@@ -477,6 +553,8 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keyboard
+            .prepare(window, cx, self.request.is_some(), self.state.devices.len());
         let viewport = window.viewport_size();
         let compact = viewport.width < px(900.) || viewport.height < px(560.);
         let gap = px(if compact { 9. } else { 14. });
@@ -488,17 +566,12 @@ impl Render for Panel {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .bg(rgb(0xeaf0f8))
-            .on_key_down(|event, window, _| {
-                if event.keystroke.key == "tab" {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev();
-                    } else {
-                        window.focus_next();
-                    }
-                }
-            })
             .child(self.header(cx, compact))
-            .child(
+            .child(if let Some(request) = &self.request {
+                self.confirmation(cx, request)
+            } else if self.page != Page::Live {
+                self.page_body(cx, compact)
+            } else {
                 div()
                     .flex()
                     .flex_1()
@@ -528,7 +601,7 @@ impl Render for Panel {
                                     .child(self.learning(cx, compact))
                                     .child(self.events(compact)),
                             ),
-                    ),
-            )
+                    )
+            })
     }
 }

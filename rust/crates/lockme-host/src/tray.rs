@@ -1,5 +1,40 @@
 //! The hidden window only handles shell messages. No BLE, disk or panel work runs here.
 use crate::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows_sys::Win32::System::Power::*;
+static SESSION_READY: AtomicBool = AtomicBool::new(false);
+pub fn available() -> bool {
+    SESSION_READY.load(Ordering::Acquire)
+}
+const DISPLAY: windows_sys::core::GUID =
+    windows_sys::core::GUID::from_u128(0x2b84c20e_ad23_4ddf_93db_05ffbd7efca5);
+fn subscribe_display(hwnd: HWND) -> Option<HPOWERNOTIFY> {
+    let handle =
+        unsafe { RegisterPowerSettingNotification(hwnd, &DISPLAY, DEVICE_NOTIFY_WINDOW_HANDLE) };
+    (handle != 0).then_some(handle)
+}
+unsafe fn power(data: *const std::ffi::c_void) {
+    if !data.is_null() {
+        let value = unsafe { &*data.cast::<POWERBROADCAST_SETTING>() };
+        if value.DataLength == 4
+            && value.PowerSetting.data1 == DISPLAY.data1
+            && value.PowerSetting.data2 == DISPLAY.data2
+            && value.PowerSetting.data3 == DISPLAY.data3
+            && value.PowerSetting.data4 == DISPLAY.data4
+        {
+            let state = match unsafe { value.Data.as_ptr().cast::<u32>().read_unaligned() } {
+                0 => Some(false),
+                1 | 2 => Some(true),
+                _ => None,
+            };
+            #[cfg(test)]
+            if state.is_some() {
+                DISPLAY_OBSERVED.store(true, Ordering::Release)
+            }
+            send(Command::Display(state));
+        }
+    }
+}
 use std::{
     mem::size_of,
     ptr::null_mut,
@@ -110,7 +145,40 @@ fn notify(action: u32) -> bool {
 
 fn send(command: Command) {
     if let Some(shell) = SHELL.get() {
-        let _ = shell.tx.try_send(command);
+        enqueue(&shell.tx, command, &SESSION_READY);
+    }
+}
+
+// A lost power/session transition invalidates even a previously lit screen.
+// Keep the window thread nonblocking. A fresh subscription requires a restart.
+fn enqueue(tx: &SyncSender<Command>, command: Command, ready: &AtomicBool) {
+    if let Err(e) = tx.try_send(command) {
+        use std::sync::mpsc::TrySendError::*;
+        let (Full(c) | Disconnected(c)) = e;
+        if matches!(
+            c,
+            Command::Display(_) | Command::Session(_) | Command::Suspend | Command::Resume
+        ) {
+            ready.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[test]
+fn dropped_power_or_session_events_disable_automation() {
+    for cmd in [
+        Command::Display(Some(false)),
+        Command::Session(true),
+        Command::Suspend,
+        Command::Resume,
+    ] {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+        let ready = AtomicBool::new(true);
+        enqueue(&tx, Command::User("open".into()), &ready);
+        enqueue(&tx, Command::User("open".into()), &ready);
+        assert!(ready.load(Ordering::Acquire));
+        enqueue(&tx, cmd, &ready);
+        assert!(!ready.load(Ordering::Acquire));
     }
 }
 
@@ -127,7 +195,7 @@ fn menu(hwnd: HWND) {
         Err(_) => return,
     };
     let rows = [
-        ("LockMe Rust · 打开模拟面板", "open", true),
+        ("LockMe Rust · 打开控制面板", "open", true),
         (
             if paused {
                 "继续检测"
@@ -151,9 +219,9 @@ fn menu(hwnd: HWND) {
         ),
         ("撤销阈值调整并暂停学习", "undo", selected && undo),
         ("", "", false),
-        ("打开对照日志", "logs", true),
+        ("打开本地日志", "logs", true),
         ("刷新已配对设备", "refresh", true),
-        ("退出 Rust 对照版", "exit", true),
+        ("退出 LockMe Rust", "exit", true),
     ];
     // TrackPopupMenu runs a nested message loop. Never hold a mutex across it.
     unsafe {
@@ -216,6 +284,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_POWERBROADCAST => {
             match w {
+                x if x == PBT_POWERSETTINGCHANGE as usize => unsafe { power(l as _) },
                 4 => send(Command::Suspend),
                 6 | 7 | 18 => send(Command::Resume),
                 _ => {}
@@ -223,14 +292,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return 1;
         }
         WM_WTSSESSION_CHANGE => match w {
-            2 | 3 | 4 | 6 => send(Command::Suspend),
-            1 | 5 | 8 => send(Command::Resume),
+            2 | 3 | 4 | 6 | 9 | 11 => send(Command::Suspend),
+            1 | 5 => send(Command::Resume),
+            7 | 8 if lockme_platform::session::console() == Some(l as u32) => {
+                send(Command::Session(w == 7))
+            }
             _ => {}
         },
         WM_DESTROY => unsafe {
             notify(NIM_DELETE);
             WTSUnRegisterSessionNotification(hwnd);
-            send(Command::Exit);
+            if let Some(shell) = SHELL.get() {
+                let _ = shell.tx.send(Command::Exit);
+            }
             PostQuitMessage(0);
         },
         m if SHELL
@@ -277,7 +351,7 @@ pub fn run(
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             CLASS,
-            w!("LockMe Rust 对照版"),
+            w!("LockMe Rust"),
             WS_POPUP,
             0,
             0,
@@ -313,7 +387,11 @@ pub fn run(
                 info: Mutex::new(info),
             })
             .map_err(|_| "托盘已就绪")?;
-        WTSRegisterSessionNotification(hwnd, 0);
+        SESSION_READY.store(
+            WTSRegisterSessionNotification(hwnd, 0) != 0,
+            Ordering::Release,
+        );
+        let power_token = subscribe_display(hwnd);
         if !notify(NIM_ADD) {
             return Err("Windows 未接受托盘图标".into());
         }
@@ -326,8 +404,67 @@ pub fn run(
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        SESSION_READY.store(false, Ordering::Release);
+        if let Some(token) = power_token {
+            UnregisterPowerSettingNotification(token);
+        }
         DestroyIcon(icon);
         CloseHandle(mutex);
         Ok(())
     }
+}
+
+#[cfg(test)]
+static DISPLAY_OBSERVED: AtomicBool = AtomicBool::new(false);
+#[test]
+#[ignore = "Requires an interactive Windows session with a display"]
+fn local_display_check() {
+    let name = w!("LockMe.Test.Session.Display");
+    let hwnd = unsafe {
+        let instance = GetModuleHandleW(null_mut());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: name,
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassW(&class), 0);
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            name,
+            name,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null_mut(),
+        )
+    };
+    assert!(!hwnd.is_null());
+    assert_ne!(unsafe { WTSRegisterSessionNotification(hwnd, 0) }, 0);
+    let handle = subscribe_display(hwnd).expect("subscribe to this Windows session");
+    for _ in 0..50 {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&msg);
+            }
+        }
+        if DISPLAY_OBSERVED.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    unsafe {
+        assert_ne!(UnregisterPowerSettingNotification(handle), 0);
+        DestroyWindow(hwnd);
+    }
+    assert!(
+        DISPLAY_OBSERVED.load(Ordering::Acquire),
+        "initial display status did not arrive"
+    );
 }

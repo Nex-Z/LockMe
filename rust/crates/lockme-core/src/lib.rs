@@ -5,6 +5,7 @@
 mod evidence;
 pub mod learning;
 mod presence;
+pub mod protection;
 
 use std::time::Duration;
 

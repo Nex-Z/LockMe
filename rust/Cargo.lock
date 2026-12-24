@@ -69,14 +69,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "lockme-boot"
+version = "0.10.0"
+dependencies = [
+ "lockme-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
 name = "lockme-core"
 version = "0.1.0"
 
 [[package]]
 name = "lockme-host"
-version = "0.9.0-alpha.1"
+version = "0.10.0"
 dependencies = [
+ "lockme-boot",
  "lockme-core",
+ "lockme-platform",
  "serde",
  "serde_json",
  "sha2",
@@ -85,6 +99,27 @@ dependencies = [
  "windows-core",
  "windows-future",
  "windows-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "lockme-platform"
+version = "0.10.0"
+dependencies = [
+ "sha2",
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "lockme-provider"
+version = "0.10.0"
+dependencies = [
+ "lockme-platform",
+ "windows",
+ "windows-core",
+ "windows-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -323,6 +358,12 @@ checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zmij"

@@ -1,11 +1,14 @@
 [package]
 name = "lockme-host"
-version = "0.9.0-alpha.1"
+version = "0.10.0"
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
 lockme-core = { path = "../lockme-core" }
+lockme-platform = { path = "../lockme-platform" }
+lockme-boot = { path = "../lockme-boot" }
+zeroize = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -22,5 +25,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading",
     "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Security",
     "Win32_System_StationsAndDesktops","Win32_System_RemoteDesktop",
-    "Win32_Storage_FileSystem", "Win32_System_SystemInformation"
+    "Win32_Storage_FileSystem", "Win32_System_SystemInformation",
+    "Win32_Devices_Bluetooth","Win32_Networking_WinSock","Win32_System_Com",
+    "Win32_System_Power","Win32_System_Shutdown","Win32_System_Registry","Win32_System_Services","Win32_System_Time",
+    "Win32_Security_Credentials","Win32_Security_Authorization","Win32_System_Memory",
+    "Win32_Security_Cryptography","Win32_System_Environment","Win32_UI_Controls"
 ] }

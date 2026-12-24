@@ -1,6 +1,10 @@
 #![windows_subsystem = "windows"]
+mod automation;
+mod features;
+mod package;
 mod panel;
 mod radio;
+mod setup;
 mod store;
 mod tray;
 mod worker;
@@ -18,6 +22,9 @@ use windows_sys::Win32::{
 enum Command {
     Reading { unix_ms: u64, dbm: i16 },
     RadioLost,
+    Session(bool),
+    Display(Option<bool>),
+    Managed(Result<(), String>),
     User(String),
     Suspend,
     Resume,
@@ -72,7 +79,13 @@ fn active_desktop() -> bool {
 }
 
 fn main() {
-    let headless = std::env::args().any(|arg| arg == "--background");
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|cmd| cmd == "--setup") {
+        std::process::exit(setup::run(&args[1..]))
+    }
+    let login = args.as_slice() == ["--login"];
+    let headless = args.as_slice() == ["--background"]
+        || login && store::root().is_ok_and(|r| store::Settings::load(&r, 14).background);
     let quit = std::env::args().any(|arg| arg == "--quit");
     let (tx, rx) = mpsc::sync_channel(128);
     let mut handle = None;

@@ -1,6 +1,8 @@
 # LockMe
 
-> 当前是 [Rust 迁移开发分支](rust/README.md)。[0.9 对照版](rust/PREVIEW.md) 已支持 Windows 原生 BLE、独立托盘、按需启动的 GPUI 面板及本机学习，仅模拟判定。下文介绍 [v0.8.1 桌面版](https://github.com/Nex-Z/LockMe/tree/v0.8.1)。
+> 当前分支为 [Rust 0.10 测试版](rust/README.md)。包括原生蓝牙监听、GPUI 面板、按设备学习、锁屏控制、可选登录组件和开机服务。默认模拟，系统组件需单独确认。真实登录和冷启动仍需隔离实测。参见 [Rust 使用指南](rust/GUIDE.md) 和 [验证范围](rust/VERIFICATION.md)。
+
+下文是 [v0.8.1 桌面版](https://github.com/Nex-Z/LockMe/tree/v0.8.1) 的说明。Rust 版请执行 `.\rust\Build.ps1` 构建，启动 `.\dist\rust\lockme-host.exe`。
 
 **用已配对手机的蓝牙信号，让 Windows 在你离开时自动锁屏。** 无需手机端 App。可以先在模拟模式观察信号和误判，再决定是否启用真实锁屏。
 

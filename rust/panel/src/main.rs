@@ -2,12 +2,15 @@
 #![forbid(unsafe_code)]
 
 mod chart;
+mod controls;
 mod demo;
+mod keyboard;
 mod ui;
 
+use controls::{Page, Request};
 use gpui::{
-    App, AppContext, Application, Bounds, Context, Timer, TitlebarOptions, WindowBounds,
-    WindowOptions, px, size,
+    App, AppContext, Application, Bounds, Context, ScrollHandle, Timer, TitlebarOptions,
+    WindowBounds, WindowOptions, px, size,
 };
 use serde::Deserialize;
 use std::{
@@ -43,6 +46,46 @@ struct Snapshot {
     can_undo: bool,
     history: Vec<(u64, i16, i16)>,
     events: Vec<String>,
+    #[serde(flatten)]
+    options: Options,
+}
+
+#[derive(Deserialize, Default, PartialEq)]
+#[serde(default)]
+struct Options {
+    device_key: String,
+    mode: String,
+    protection: String,
+    can_protect: bool,
+    can_unlock: bool,
+    can_enroll: bool,
+    can_revoke: bool,
+    can_boot: bool,
+    can_boot_remove: bool,
+    armed: bool,
+    component: String,
+    boot_status: String,
+    startup: bool,
+    background: bool,
+    keep_days: u64,
+    leave_s: u64,
+    window_s: u64,
+    hits: u64,
+    unlock_s: u64,
+    pace: u64,
+    classic: bool,
+    probe: String,
+    probe_ms: Option<u64>,
+    auto_weak: bool,
+    auto_near: bool,
+    calibration: String,
+    cal_ready: bool,
+    cal_done: bool,
+    calibrating: bool,
+    export_count: u64,
+    history_lines: Vec<String>,
+    stats: String,
+    feedback: String,
 }
 
 fn monitoring_default() -> bool {
@@ -52,6 +95,10 @@ fn monitoring_default() -> bool {
 struct Panel {
     state: Snapshot,
     demo: bool,
+    page: Page,
+    request: Option<Request>,
+    scroll: ScrollHandle,
+    keyboard: keyboard::Keyboard,
 }
 
 impl Snapshot {
@@ -61,6 +108,7 @@ impl Snapshot {
             && self.learning
             && !self.paused
             && self.mark.is_empty()
+            && !self.options.calibrating
     }
 
     fn waiting(message: &str) -> Self {
@@ -129,8 +177,17 @@ impl Panel {
                             // A live chart scrolls with time. A paused or empty panel
                             // only needs repainting when the displayed values change.
                             if latest != panel.state
-                                || (!latest.paused && !latest.history.is_empty())
+                                || (panel.page == Page::Live
+                                    && !latest.paused
+                                    && !latest.history.is_empty())
                             {
+                                if panel
+                                    .request
+                                    .as_ref()
+                                    .is_some_and(|req| !req.still_valid(&latest))
+                                {
+                                    panel.request = None;
+                                }
                                 panel.state = latest;
                                 cx.notify();
                             }
@@ -164,10 +221,14 @@ impl Panel {
                 Snapshot::waiting("等待后台数据")
             },
             demo,
+            page: Page::Live,
+            request: None,
+            scroll: ScrollHandle::new(),
+            keyboard: keyboard::Keyboard::new(cx),
         }
     }
 
-    fn send(&mut self, command: &str, cx: &mut Context<Self>) {
+    fn submit(&mut self, command: &str, cx: &mut Context<Self>) {
         if matches!(command, "away" | "near") && !self.state.can_mark() {
             return;
         }
@@ -209,7 +270,7 @@ fn main() {
         let title = if demo {
             "LockMe · 演示数据"
         } else {
-            "LockMe · 蓝牙模拟面板"
+            "LockMe · 蓝牙在场检测"
         };
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

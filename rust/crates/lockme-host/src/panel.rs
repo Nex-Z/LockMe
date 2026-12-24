@@ -51,20 +51,30 @@ impl Panel {
         matches!(self.process.try_wait(), Ok(None))
     }
 
-    pub fn focus(&self) {
+    fn window(&self) -> Option<windows_sys::Win32::Foundation::HWND> {
         use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
         unsafe {
-            let window = FindWindowW(std::ptr::null(), w!("LockMe · 蓝牙模拟面板"));
+            let window = FindWindowW(std::ptr::null(), w!("LockMe · 蓝牙在场检测"));
             let mut pid = 0;
-            if !window.is_null()
+            (!window.is_null()
                 && GetWindowThreadProcessId(window, &mut pid) != 0
-                && pid == self.process.id()
-            {
-                if IsIconic(window) != 0 {
-                    ShowWindowAsync(window, SW_RESTORE);
-                }
-                SetForegroundWindow(window);
+                && pid == self.process.id())
+            .then_some(window)
+        }
+    }
+    pub fn minimized(&self) -> bool {
+        self.window().is_some_and(|w| unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(w) != 0
+        })
+    }
+    pub fn focus(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let Some(window) = self.window() else { return };
+        unsafe {
+            if IsIconic(window) != 0 {
+                ShowWindowAsync(window, SW_RESTORE);
             }
+            SetForegroundWindow(window);
         }
     }
 }

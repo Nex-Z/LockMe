@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/lockme-core", "crates/lockme-host"]
+members = ["crates/lockme-*"]
 exclude = ["panel"]
 resolver = "3"
 

@@ -1,0 +1,310 @@
+use super::{pages::*, *};
+use crate::controls::{MODES, Request};
+
+impl Panel {
+    pub(super) fn protection(&self, cx: &mut Context<Self>) -> Div {
+        let s = &self.state;
+        let o = &s.options;
+        let mode = mode_title(&o.mode);
+        let mut options = section("离开与返回", "\u{e72e}");
+        for (id, name, detail) in MODES {
+            let action = format!("mode:{id}");
+            let selected = id == o.mode;
+            let enabled = s.can_request(&action) && (!selected || (!o.armed && id != "simulate"));
+            let title = if selected && !enabled {
+                "已选择"
+            } else if selected {
+                "重新启用"
+            } else if !enabled {
+                "不可用"
+            } else {
+                "选择"
+            };
+            let item = row()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(strong(name, 14.).when(selected, |d| d.text_color(rgb(BLUE))))
+                        .child(paragraph(detail).text_size(px(12.)).line_height(px(18.))),
+                )
+                .child(choice(cx, &format!("@ask/{action}"), title, enabled, selected).flex_none());
+            options = options.child(item);
+            if id != "wake" {
+                options = options.child(divider());
+            }
+        }
+        let blocked = if s.selected < 0 {
+            "请先在实时检测页选择设备。"
+        } else if !s.valid_device() {
+            "无法核对当前设备，请先刷新配对设备。"
+        } else if !s.monitoring && o.pace != 0 && !o.classic {
+            "当前设备没有可用的经典蓝牙端点。请在判定参数中选择「仅 BLE」。"
+        } else if s.paused || !s.monitoring {
+            "当前没有在检测，请先恢复设备监听。"
+        } else if o.calibrating || !s.mark.is_empty() {
+            "请先等待本次采样结束。"
+        } else if !o.can_protect && !o.armed {
+            "请在本机解锁后操作。若旧版正在保护，需先在旧版停止，再回到此处启用。"
+        } else if !o.can_unlock {
+            "自动解锁暂不可用，请核对当前设备授权和登录组件。仍可选择手动登录。"
+        } else {
+            "只处理本程序请求并由 Windows 确认的锁屏。手动锁屏仍需自行登录。"
+        };
+        let notice = s.protection_notice();
+        let warning = !self.demo && !o.armed && notice.is_some();
+        let detail = notice.unwrap_or_else(|| {
+            if o.mode == "simulate" {
+                "当前仅记录离开和返回，不执行系统锁屏或解锁。"
+            } else {
+                &s.status
+            }
+        });
+        let state = card()
+            .flex_none()
+            .gap(px(7.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(strong(format!("当前选择   ·   {mode}"), 15.))
+                    .child(status_chip(
+                        if self.demo {
+                            "演示"
+                        } else if o.armed {
+                            "已启用"
+                        } else {
+                            "未启用系统保护"
+                        },
+                        if o.armed { TEAL } else { MUTED },
+                        if o.armed { 0xdff6f0 } else { 0xeaf0f7 },
+                    )),
+            )
+            .child(paragraph(detail.to_owned()).text_color(rgb(if warning { AMBER } else { INK })))
+            .child(paragraph(blocked).text_size(px(12.)));
+        let guidance = if o.armed {
+            "管理授权或开机检测前，请先切换到「仅模拟」。"
+        } else if !o.can_enroll && !o.can_revoke && !o.can_boot && !o.can_boot_remove {
+            "当前无法在此管理授权。已沿用旧版授权时，请使用原版管理。"
+        } else {
+            "请在单独的本机授权界面核对设备与权限。"
+        };
+        let system = section("本机授权与开机检测", "\u{e8d7}")
+            .child(paragraph(if o.component.is_empty() {
+                "登录组件状态未知".into()
+            } else {
+                o.component.clone()
+            }))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(button(
+                        cx,
+                        "@ask/enroll",
+                        "管理授权",
+                        s.can_request("enroll"),
+                    ))
+                    .child(button(
+                        cx,
+                        "@ask/revoke",
+                        "撤销授权",
+                        s.can_request("revoke"),
+                    )),
+            )
+            .child(divider())
+            .child(paragraph(if o.boot_status.is_empty() {
+                "尚未获取开机服务状态".into()
+            } else {
+                o.boot_status.clone()
+            }))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(button(
+                        cx,
+                        "@ask/boot",
+                        "配置开机检测",
+                        s.can_request("boot"),
+                    ))
+                    .child(button(
+                        cx,
+                        "@ask/boot_remove",
+                        "关闭开机检测",
+                        s.can_request("boot_remove"),
+                    )),
+            )
+            .child(
+                paragraph(format!(
+                    "{guidance}此面板不接收密码或 PIN。仅检测到手机无法证明本人身份。"
+                ))
+                .text_size(px(12.))
+                .line_height(px(18.)),
+            );
+        div().child(state).child(pair(options, system))
+    }
+
+    pub(super) fn confirmation(&self, cx: &mut Context<Self>, request: &Request) -> Div {
+        let s = &self.state;
+        let o = &s.options;
+        let (title, description) = match request.action.as_str() {
+            "mode:simulate" => (
+                "切换到仅模拟",
+                "将停用此设备的桌面锁屏与自动解锁，仅记录信号及模拟结果。开机检测独立管理。",
+            ),
+            "mode:lock" => (
+                "启用离开锁屏",
+                "确认离开且本机空闲后会锁定 Windows。回来时须使用 Windows 原生方式登录。",
+            ),
+            "mode:active" => (
+                "启用主动解锁",
+                "离开时自动锁屏。设备稳定返回后会尝试亮屏并自动解锁。手机留在桌上、被他人携带或隔墙信号强，都可能让他人进入桌面。",
+            ),
+            "mode:wake" => (
+                "启用亮屏解锁",
+                "离开时自动锁屏。屏幕一直亮着时，设备返回就尝试解锁。熄屏后等手动亮屏并重新确认靠近。蓝牙无法验证本人，存在误解锁风险。",
+            ),
+            "enroll" => (
+                "继续管理本机授权",
+                "将打开单独的本机授权流程。请核对当前设备、账户及适用范围，确认你能独立使用 Windows 登录选项。此面板不接收账户密码或 PIN。",
+            ),
+            "revoke" => (
+                "撤销本机授权",
+                "将进入本机撤销流程。完成后，相关自动解锁和开机登录可能停止，请先确保能自行登录 Windows。",
+            ),
+            "boot" => (
+                "配置开机检测",
+                "将为当前设备配置登录前的蓝牙检测。若与已有登录授权关联，设备在附近时可能自动进入桌面。请核对设备，注意误登录风险。",
+            ),
+            "boot_remove" => (
+                "关闭开机检测",
+                "将请求移除开机检测服务。依赖该服务的开机自动登录将停止。登录后启动设置独立保留。",
+            ),
+            "cal_apply" => (
+                "应用校准结果",
+                "将用本次校准建议替换所选设备的信号阈值。请确认这两组样本反映你的日常使用场景。",
+            ),
+            "startup" if o.startup => (
+                "关闭登录启动",
+                "以后登录 Windows 后需自行打开程序。登录前的开机检测独立管理。",
+            ),
+            "startup" => (
+                "登录后自动运行",
+                "以后登录 Windows 后，程序会自动启动并恢复设备配置。已启用的保护需要重新确认在场。",
+            ),
+            "background" if o.background => ("登录后显示面板", "登录启动时将自动打开控制面板。"),
+            "background" => (
+                "登录后仅在托盘运行",
+                "登录启动时仅显示托盘图标，单击托盘图标即可恢复控制面板。",
+            ),
+            "keep_days:0" => (
+                "关闭自动保存",
+                "此后不再自动保存检测日志，学习记录仍会独立保存。",
+            ),
+            _ => (
+                "更改日志期限",
+                "超过新保留期限的自动日志可能被清除。请提前导出希望保留的记录。",
+            ),
+        };
+        self.prompt(cx, request, title, description)
+    }
+}
+
+impl Panel {
+    fn prompt(
+        &self,
+        cx: &mut Context<Self>,
+        req: &Request,
+        title: &'static str,
+        description: &'static str,
+    ) -> Div {
+        let action = &req.action;
+        let system = action.starts_with("mode:") && action != "mode:simulate";
+        let s = &self.state;
+        let caption = if action.starts_with("keep_days:") {
+            match action.strip_prefix("keep_days:") {
+                Some("0") => "自动保存将关闭".to_owned(),
+                Some(n) => format!("新的保留期限   ·   {n} 天"),
+                _ => String::new(),
+            }
+        } else if matches!(
+            action.as_str(),
+            "startup" | "background" | "revoke" | "boot_remove"
+        ) {
+            "当前 Windows 账户".to_owned()
+        } else {
+            format!("所选设备   ·   {}", s.device)
+        };
+        let explanation = if self.demo {
+            "当前为演示数据。点击确认只更新演示面板。".to_owned()
+        } else if system {
+            "此选择会在下次运行时恢复。每次启动都需重新确认在场，旧版正在保护时不会自动接管。"
+                .to_owned()
+        } else if action == "cal_apply" {
+            s.options.calibration.clone()
+        } else {
+            String::new()
+        };
+        let prompt = card()
+            .w(px(565.))
+            .p(px(23.))
+            .gap(px(14.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(icon("\u{e7ba}", AMBER))
+                    .child(strong(title, 20.)),
+            )
+            .child(
+                paragraph(caption)
+                    .text_color(rgb(INK))
+                    .p(px(10.))
+                    .bg(rgb(LIGHT))
+                    .rounded(px(7.)),
+            )
+            .child(paragraph(description))
+            .when(!explanation.is_empty(), |d| {
+                d.child(
+                    paragraph(explanation)
+                        .text_color(rgb(AMBER))
+                        .text_size(px(12.)),
+                )
+            })
+            .child(divider())
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(label("按 Esc 取消", 12., MUTED).flex_1())
+                    .child(
+                        button(cx, "@cancel", "取消", true)
+                            .track_focus(&self.keyboard.cancel)
+                            .w(px(80.)),
+                    )
+                    .child(
+                        primary(
+                            cx,
+                            "@confirm",
+                            if self.demo {
+                                "确认演示"
+                            } else if system {
+                                "确认启用保护"
+                            } else {
+                                "确认并继续"
+                            },
+                            req.still_valid(s),
+                        )
+                        .track_focus(&self.keyboard.confirm),
+                    ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .flex_1()
+            .min_h_0()
+            .child(prompt)
+    }
+}

@@ -1,11 +1,15 @@
 use crate::{
-    Command, active_desktop, now_ms,
+    Command, active_desktop,
+    automation::{self, Automation},
+    features::{Action, Features},
+    now_ms,
     panel::Panel,
     radio::{self, Device, Monitor},
+    setup,
     store::{self, Journal, Profile},
     tray,
 };
-use lockme_core::{Mode, Phase, Presence, learning::Label};
+use lockme_core::{Mode, Phase, Presence, learning::Label, protection::Behavior};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -18,12 +22,12 @@ mod tests;
 
 fn detector(profile: &Profile) -> Presence {
     // Keep confirmed absence, never old packets, pending hits or confirmation timers.
-    let mode = if profile.away {
-        Mode::LockedReplay
+    let mode = if profile.pace > 0 {
+        Mode::Mixed
     } else {
         Mode::Passive
     };
-    Presence::new(profile.rules, mode).expect("profile validated on load")
+    Presence::resume(profile.rules, mode, profile.away).expect("profile validated on load")
 }
 
 fn phase(p: Phase) -> &'static str {
@@ -78,6 +82,14 @@ struct Host {
     events: VecDeque<String>,
     status: String,
     journal: Journal,
+    automation: Automation,
+    features: Features,
+    settings: store::Settings,
+    key: String,
+    managing: bool,
+    feedback: String,
+    wait_display: bool,
+    wait_unlock: bool,
 }
 
 impl Host {
@@ -85,8 +97,17 @@ impl Host {
         let (id, keep) = store::preferences(&root);
         let profile = Profile::load(&root, &id, now_ms());
         let model = detector(&profile);
-        let journal = Journal::new(&root, keep);
+        let settings = store::Settings::load(&root, keep);
+        let journal = Journal::new(&root, settings.keep_days);
         Self {
+            settings,
+            automation: Automation::default(),
+            features: Features::default(),
+            key: String::new(),
+            managing: false,
+            feedback: String::new(),
+            wait_display: false,
+            wait_unlock: false,
             tx,
             root,
             profile,
@@ -110,6 +131,7 @@ impl Host {
         }
     }
     fn log(&mut self, now: u64, tag: &str, summary: &str) {
+        self.features.note(now, tag);
         self.journal
             .record(now, tag, None, self.model.snapshot(), self.profile.rules);
         let mut time = windows_sys::Win32::Foundation::SYSTEMTIME::default();
@@ -130,6 +152,13 @@ impl Host {
         self.devices.iter().position(|d| d.id == self.id)
     }
     fn detach(&mut self) {
+        self.automation.stop();
+        self.features.detach();
+        self.wait_display = false;
+        self.wait_unlock = false;
+        self.key = lockme_platform::vault::random::<8>()
+            .map(|v| format!("{:016X}", u64::from_le_bytes(v)))
+            .unwrap_or_default();
         self.monitor = None;
         self.round.mark = None;
         if !self.paused {
@@ -169,13 +198,27 @@ impl Host {
             }
             return;
         };
+        if self.profile.pace > 0 && self.classic().is_none() {
+            self.status = "经典蓝牙端点不可用，请切换到纯 BLE".into();
+            return;
+        }
         self.since = now_ms();
         match Monitor::start(&self.devices[index].addresses, self.tx.clone()) {
             Ok(m) => {
                 self.monitor = Some(m);
                 self.last_check = now_ms();
-                self.status = "Windows BLE · 被动监听".into();
-                self.log(now_ms(), "start", "已开始被动监听");
+                self.status = if self.profile.pace == 0 {
+                    "Windows BLE · 被动监听"
+                } else {
+                    "BLE 与经典蓝牙混合检测"
+                }
+                .into();
+                self.log(now_ms(), "start", "已开始监听");
+                self.wait_display =
+                    self.profile.behavior == Behavior::Wake && self.automation.display.is_none();
+                if !self.managing && self.profile.behavior != Behavior::Simulate {
+                    self.restore(now_ms());
+                }
                 if self.profile.away {
                     self.log(
                         now_ms(),
@@ -209,6 +252,7 @@ impl Host {
             }
             Command::Suspend => {
                 self.suspended = true;
+                self.automation.on_display(None);
                 self.detach();
                 self.status = "会话暂停".into();
                 self.log(now, "suspend", "会话暂停，清除旧信号");
@@ -220,12 +264,86 @@ impl Host {
                     self.connect(true);
                 }
             }
+            Command::Session(locked) => {
+                if let Some((tag, msg)) = self.automation.session(locked) {
+                    self.log(now, tag, msg)
+                }
+                if lockme_platform::session::locked() == Some(locked) {
+                    if locked {
+                        if self.automation.enabled() {
+                            self.since = now;
+                        }
+                        self.log(now, "system_lock", "Windows 已锁定")
+                    } else {
+                        self.log(now, "system_unlock", "Windows 已解锁");
+                        if self.wait_unlock && self.monitor.is_some() && !self.managing {
+                            self.restore(now);
+                        }
+                    }
+                }
+            }
+            Command::Display(value) => {
+                if self.automation.enabled()
+                    && self.profile.behavior == Behavior::Wake
+                    && self.automation.display == Some(false)
+                    && value == Some(true)
+                {
+                    // Windows may deliver a buffered advertisement after a wake.
+                    self.since = now;
+                }
+                self.automation.on_display(value);
+                if value.is_some() && self.wait_display && self.monitor.is_some() && !self.managing
+                {
+                    self.wait_display = false;
+                    self.restore(now);
+                }
+            }
+            Command::Managed(result) => {
+                self.managing = false;
+                self.automation.invalidate();
+                let message = result.err().unwrap_or_else(|| "系统设置已更新".into());
+                self.log(now, "setup", &message);
+                self.feedback = message;
+            }
             Command::User(cmd) => self.user(&cmd, now),
             Command::Exit => {}
         }
     }
 
+    fn classic(&self) -> Option<u64> {
+        self.devices.get(self.selected()?)?.classic
+    }
+    fn restore(&mut self, now: u64) {
+        self.wait_unlock = lockme_platform::session::locked() == Some(true);
+        if self.wait_unlock {
+            self.log(now, "protection", "手动登录后恢复保护");
+            return;
+        }
+        self.since = now;
+        let desired = if self.wait_display {
+            Behavior::Lock
+        } else {
+            self.profile.behavior
+        };
+        if !self.automation.start(desired, &self.id) && desired.automatic() {
+            self.log(now, "refused", self.automation.status());
+            self.automation.start(Behavior::Lock, &self.id);
+        }
+        self.log(now, "protection", self.automation.status());
+    }
     fn user(&mut self, cmd: &str, now: u64) {
+        if self.managing && !matches!(cmd, "open" | "logs" | "help") {
+            return;
+        }
+        if !matches!(cmd, "open" | "logs" | "help") {
+            self.feedback.clear();
+        }
+        if self.automation.enabled()
+            && !matches!(cmd, "open" | "logs" | "help")
+            && lockme_platform::session::locked() != Some(false)
+        {
+            return;
+        }
         match cmd {
             "open" => {
                 if let Some(ui) = &mut self.panel
@@ -239,8 +357,22 @@ impl Host {
                     Err(_) => self.log(now, "panel", "未找到配套实时面板"),
                 }
             }
-            "logs" => {
-                let dir = self.root.join("logs");
+            "help" => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let file = exe.with_file_name("GUIDE.md");
+                    if file.is_file()
+                        && std::process::Command::new("notepad.exe")
+                            .arg(file)
+                            .spawn()
+                            .is_ok()
+                    {
+                        return;
+                    }
+                }
+                self.feedback = "未找到配套的 GUIDE.md".into();
+            }
+            "logs" | "exports" => {
+                let dir = self.root.join(cmd);
                 if std::fs::create_dir_all(&dir).is_ok() {
                     let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
                 }
@@ -272,13 +404,120 @@ impl Host {
                     }
                     self.id = id;
                     self.profile = Profile::load(&self.root, &self.id, now);
+                    self.features = Features::default();
                     self.round = Round::default();
                     self.events.clear();
                     self.paused = false;
                     self.connect(false);
                 }
             }
-            _ if self.selected().is_none() => {}
+            "startup" => {
+                self.feedback = if automation::set_startup(!automation::startup()) {
+                    "已更新登录后自启设置"
+                } else {
+                    "设置失败，请检查自启项是否由其他路径管理"
+                }
+                .into();
+                self.automation.invalidate();
+            }
+            "background" | "keep_days:0" | "keep_days:7" | "keep_days:14" | "keep_days:30"
+            | "keep_days:60" | "keep_days:90" => {
+                let mut next = store::Settings { ..self.settings };
+                if cmd == "background" {
+                    next.background = !next.background
+                } else if let Ok(n) = cmd[10..].parse() {
+                    next.keep_days = n
+                }
+                if next.save(&self.root) {
+                    if self.settings.keep_days != next.keep_days {
+                        self.journal.set_retention(next.keep_days)
+                    }
+                    self.settings = next;
+                    self.feedback = "设置已保存".into();
+                } else {
+                    self.feedback = "无法写入本地设置".into()
+                }
+            }
+            "enroll" | "revoke" | "boot" | "boot_remove" => {
+                self.automation.invalidate();
+                let info = self
+                    .automation
+                    .view(&self.id, self.monitor.is_some(), self.managing);
+                if info[format!("can_{cmd}")] != true {
+                    return;
+                }
+                let device = match self.selected() {
+                    Some(i) => self.devices[i].clone(),
+                    None if matches!(cmd, "revoke" | "boot_remove") => Device {
+                        id: String::new(),
+                        name: String::new(),
+                        classic: None,
+                        addresses: vec![],
+                    },
+                    None => return,
+                };
+                let tx = self.tx.clone();
+                let cmd = cmd.to_string();
+                let rules = self.profile.rules;
+                self.managing = std::thread::Builder::new()
+                    .name("LockMe setup".into())
+                    .spawn(move || {
+                        let _ = tx.send(Command::Managed(setup::launch(&cmd, &device, rules)));
+                    })
+                    .is_ok();
+                self.feedback = if self.managing {
+                    "请在系统对话框中确认操作"
+                } else {
+                    "无法启动设置"
+                }
+                .into();
+            }
+            _ if self.selected().is_none() && !matches!(cmd, "history" | "export") => {}
+            _ if cmd.starts_with("mode:") => {
+                let Some((value, key)) = cmd[5..].split_once(':') else {
+                    return;
+                };
+                let Some(mode) = Behavior::parse(value) else {
+                    return;
+                };
+                if key.is_empty() || self.key != key {
+                    return;
+                }
+                if mode != Behavior::Simulate
+                    && (self.monitor.is_none()
+                        || self.round.mark.is_some()
+                        || self.features.calibrating(now))
+                {
+                    return;
+                }
+                let was_protected = self.automation.enabled();
+                self.wait_display = false;
+                self.wait_unlock = false;
+                if self.automation.start(mode, &self.id) {
+                    self.since = now;
+                    self.profile.behavior = mode;
+                    self.features.detach();
+                    self.model = detector(&self.profile);
+                    self.save();
+                } else {
+                    self.log(now, "refused", self.automation.status());
+                    if was_protected {
+                        self.automation.start(Behavior::Lock, &self.id);
+                    }
+                }
+                self.feedback = self.automation.status().into();
+                self.log(now, "protection", self.automation.status());
+            }
+            "auto_weak" | "auto_near" => {
+                let pin = if cmd == "auto_weak" {
+                    &mut self.profile.auto_weak
+                } else {
+                    &mut self.profile.auto_near
+                };
+                *pin = !*pin;
+                self.profile.learner.set_previous(None);
+                self.save();
+            }
             "learning" => {
                 self.round.mark = None;
                 self.profile.learning = !self.profile.learning;
@@ -297,9 +536,13 @@ impl Host {
                 self.save();
             }
             "away" | "near"
-                if self.profile.learning && self.monitor.is_some() && self.round.mark.is_none() =>
+                if self.profile.learning
+                    && self.monitor.is_some()
+                    && self.round.mark.is_none()
+                    && !self.features.calibrating(now) =>
             {
                 let away = cmd == "away";
+                self.features.mark(now, away);
                 self.round.mark = Some((if away { Label::Away } else { Label::Near }, now));
                 self.log(
                     now,
@@ -349,6 +592,7 @@ impl Host {
                 self.profile.learner.set_last_update(Some(now));
                 self.model = detector(&self.profile);
                 self.round.history.clear();
+                self.automation.reconfirm();
                 let action = if cmd == "undo" {
                     "已撤销并暂停学习"
                 } else {
@@ -364,15 +608,56 @@ impl Host {
                 );
                 self.save();
             }
-            _ => {}
+            _ => {
+                if cmd == "cal_start" && self.round.mark.is_some() {
+                    return;
+                }
+                let sim = self.monitor.is_some()
+                    && !self.automation.enabled()
+                    && self.profile.behavior == Behavior::Simulate;
+                match self.features.user(
+                    cmd,
+                    now,
+                    &self.root,
+                    self.profile.rules,
+                    sim,
+                    self.classic(),
+                ) {
+                    Some(Action::Pace(pace)) if self.profile.pace != pace => {
+                        self.profile.pace = pace;
+                        self.save();
+                        self.connect(false);
+                    }
+                    Some(Action::Apply(p)) if p != self.profile.rules && store::valid(p) => {
+                        self.profile.undo = Some(self.profile.rules);
+                        self.profile.rules = p;
+                        self.profile.learner.set_previous(None);
+                        self.profile.learner.set_last_update(Some(now));
+                        self.model = detector(&self.profile);
+                        self.round.history.clear();
+                        self.automation.reconfirm();
+                        self.log(now, "edit", "已更新判定参数");
+                        self.save();
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
     fn advance(&mut self, now: u64, sample: Option<(u64, i16)>) {
         let before = self.model.snapshot();
+        let probe = if sample.is_none() && self.monitor.is_some() {
+            self.features
+                .poll_probe(now, self.profile.pace, self.classic())
+        } else {
+            None
+        };
         let state = self
             .model
-            .advance(Duration::from_millis(now), sample.map(|(_, d)| d), None);
+            .advance(Duration::from_millis(now), sample.map(|(_, d)| d), probe);
+        self.features
+            .observe(now, sample, before, state, self.profile.rules);
         if let Some((stamp, dbm)) = sample {
             self.round.samples += 1;
             self.round
@@ -381,6 +666,7 @@ impl Host {
             self.journal
                 .record(now, "sample", sample, state, self.profile.rules);
             if self.profile.learning
+                && !self.features.calibrating(now)
                 && let Some(label) = mark_label(self.round.mark, now, active_desktop())
             {
                 self.profile.learner.observe(stamp, dbm, label);
@@ -398,6 +684,19 @@ impl Host {
                 self.save();
             }
             self.log(now, "phase", phase(state.phase));
+        }
+        if self.automation.enabled() {
+            let healthy = self.monitor.as_ref().is_some_and(Monitor::healthy);
+            let pending = self.automation.pending();
+            let event =
+                self.automation
+                    .tick(self.profile.rules, state, sample.map(|s| s.1), healthy);
+            if !pending && self.automation.pending() {
+                self.log(now, "unlock_begin", "已触发返回验证");
+            }
+            if let Some((tag, text)) = event {
+                self.log(now, tag, text)
+            }
         }
     }
 
@@ -435,13 +734,21 @@ impl Host {
             if self.profile.learning
                 && self.round.mark.is_none()
                 && self.model.snapshot().can_retune()
-                && let Some(policy) = self.profile.learner.evaluate(now, self.profile.rules)
+                && !self.features.calibrating(now)
+                && (!self.automation.enabled() || active_desktop())
+                && let Some(policy) = self.profile.learner.evaluate_enabled(
+                    now,
+                    self.profile.rules,
+                    self.profile.auto_weak,
+                    self.profile.auto_near,
+                )
                 && self.model.retune(policy).is_ok()
             {
                 let frozen = self.profile.learner.frozen();
                 self.profile.learning = !frozen;
                 self.profile.undo = (!frozen).then_some(self.profile.rules);
                 self.profile.rules = policy;
+                self.automation.reconfirm();
                 self.dirty = true;
                 self.log(
                     now,
@@ -481,7 +788,7 @@ impl Host {
         let tip = if self.monitor.is_none() || self.failed || self.journal.failed {
             status.to_owned()
         } else {
-            format!("{title} · 仅模拟 · 单击打开面板")
+            format!("{title} · {} · 单击打开面板", self.automation.status())
         };
         tray::update(tray::Info {
             tip: format!("LockMe Rust · {tip}"),
@@ -496,6 +803,11 @@ impl Host {
             self.panel = None;
         }
         let Some(ui) = &self.panel else { return };
+        // The next tick publishes a complete fresh snapshot when restored.
+        // Keep detection, logging and the tray active without driving a hidden chart.
+        if ui.minimized() {
+            return;
+        }
         let raw = self
             .round
             .history
@@ -534,7 +846,11 @@ impl Host {
                     "上次已离开，需新的信号确认返回".into()
                 }
                 Phase::Present if let Some((at, ..)) = self.round.history.back() => {
-                    format!("被动监听 · {} 秒前收到信号", now.saturating_sub(*at) / 1000)
+                    format!(
+                        "{} · {} 秒前收到信号",
+                        self.status,
+                        now.saturating_sub(*at) / 1000
+                    )
                 }
                 Phase::Present | Phase::Away | Phase::Waiting => status.to_owned(),
             }
@@ -563,7 +879,10 @@ impl Host {
                     .collect::<String>()
             })
             .collect();
-        ui.send(&serde_json::json!({
+        let mut payload = serde_json::json!({
+            "device_key":self.key,"mode":self.automation.effective(self.profile.behavior).label(),
+            "background":self.settings.background,"keep_days":self.settings.keep_days,
+            "auto_weak":self.profile.auto_weak,"auto_near":self.profile.auto_near,
             "device":idx.map_or("请选择设备",|i|&names[i]),"devices":names,
             "selected":idx.map_or(-1,|i|i as i32),"phase":title,"status":status,"raw":raw,
             "filtered":raw.and(snapshot.filtered),"samples":self.round.samples,
@@ -572,7 +891,36 @@ impl Host {
             "monitoring":self.monitor.is_some(),"learning":self.profile.learning,"learn_status":learn_status,
             "desk_count":desk,"near_count":near,"away_count":away,"mark":mark,"can_undo":self.profile.undo.is_some(),
             "history":self.round.history,"events":self.events,
-        }));
+        });
+        for extra in [
+            self.features
+                .view(now, self.profile.rules, self.profile.pace, self.classic()),
+            self.automation
+                .view(&self.id, self.monitor.is_some(), self.managing),
+        ] {
+            if let serde_json::Value::Object(fields) = extra {
+                payload.as_object_mut().unwrap().extend(fields);
+            }
+        }
+        if self.automation.enabled()
+            && self.automation.effective(self.profile.behavior) != self.profile.behavior
+        {
+            payload["protection"] = format!("自动解锁已暂停 · {}", self.automation.status()).into();
+        }
+        if self.wait_display {
+            payload["protection"] = if self.automation.enabled() {
+                "等待屏幕状态，保留离开锁屏"
+            } else {
+                "等待屏幕状态，当前仅模拟"
+            }
+            .into();
+        } else if self.wait_unlock {
+            payload["protection"] = "手动登录后恢复保护".into();
+        }
+        if !self.feedback.is_empty() {
+            payload["feedback"] = self.feedback.as_str().into()
+        }
+        ui.send(&payload);
     }
 }
 
@@ -589,6 +937,11 @@ fn event_loop(tx: SyncSender<Command>, rx: Receiver<Command>, root: PathBuf) {
             .map(|d| d.saturating_sub(Duration::from_millis(now_ms())));
         let wait = tick.saturating_duration_since(Instant::now());
         let timeout = deadline.map_or(wait, |d| d.min(wait));
+        let timeout = if host.automation.pending() {
+            timeout.min(Duration::from_millis(120))
+        } else {
+            timeout
+        };
         let pending = rx.recv_timeout(timeout);
         let now = now_ms();
         // Clear stale evidence after a long sleep, clock jump or blocked driver.

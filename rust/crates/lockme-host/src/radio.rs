@@ -45,6 +45,7 @@ fn wait<T: RuntimeType + Send + 'static>(op: IAsyncOperation<T>) -> windows_core
 pub struct Device {
     pub id: String,
     pub name: String,
+    pub classic: Option<u64>,
     pub addresses: Vec<u64>,
 }
 
@@ -187,6 +188,7 @@ fn merge(mut endpoints: Vec<Endpoint>) -> Vec<Device> {
             }
         }
         let device = Device {
+            classic: group.iter().find(|e| e.classic).map(|e| e.address),
             name: group
                 .iter()
                 .find(|e| !e.name.is_empty())

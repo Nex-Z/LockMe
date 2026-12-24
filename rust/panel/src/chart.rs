@@ -3,8 +3,8 @@ use crate::{
     ui::{AMBER, BLUE, MUTED, TEAL, label, row},
 };
 use gpui::{
-    Bounds, PathBuilder, Pixels, Point, Window, canvas, div, fill, point, prelude::*, px, rgb,
-    rgba, size,
+    Bounds, PathBuilder, Pixels, Point, Window, canvas, div, fill, point, prelude::*, px, relative,
+    rgb, rgba, size,
 };
 
 fn path(window: &mut Window, line: PathBuilder, color: u32) {
@@ -166,15 +166,27 @@ pub(super) fn graph(state: &Snapshot, compact: bool) -> impl IntoElement {
                 ),
         )
         .child(
-            row().ml(px(36.)).justify_between().children(
-                [
-                    "120 秒前",
-                    "90 秒",
-                    "60 秒",
-                    "30 秒",
-                    if state.paused { "暂停时" } else { "现在" },
-                ]
-                .map(|s| label(s, 11., MUTED)),
-            ),
+            div()
+                .relative()
+                .ml(px(36.))
+                .mr(px(5.))
+                .h(px(17.))
+                .flex_none()
+                .child(label("120 秒前", 11., MUTED).absolute().left_0())
+                .children(
+                    [(0.25, "90 秒"), (0.5, "60 秒"), (0.75, "30 秒")].map(|(p, text)| {
+                        label(text, 11., MUTED)
+                            .absolute()
+                            .left(relative(p))
+                            .ml(px(-24.))
+                            .w(px(48.))
+                            .text_center()
+                    }),
+                )
+                .child(
+                    label(if state.paused { "暂停时" } else { "现在" }, 11., MUTED)
+                        .absolute()
+                        .right_0(),
+                ),
         )
 }

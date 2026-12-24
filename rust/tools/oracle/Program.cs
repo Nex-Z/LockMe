@@ -71,6 +71,8 @@ if (replay)
         input.SetDelimiters(",");
         var header = input.ReadFields() ?? throw new InvalidDataException();
         int clock = Array.IndexOf(header, "本地时间"), kind = Array.IndexOf(header, "事件");
+        bool relative = clock < 0;
+        if (relative) clock = Array.IndexOf(header, "相对时间_ms");
         int signal = Array.IndexOf(header, "BLE信号_dBm");
         if (clock < 0 || kind < 0 || signal < 0) throw new InvalidDataException();
         Presence? detector = null;
@@ -80,8 +82,10 @@ if (replay)
         {
             var row = input.ReadFields();
             if (row == null || row.Length != header.Length) throw new InvalidDataException();
-            var stamp = DateTimeOffset.Parse(row[clock], CultureInfo.InvariantCulture);
-            if (row[kind] == "开始检测")
+            var stamp = relative
+                ? DateTimeOffset.UnixEpoch.AddMilliseconds(ulong.Parse(row[clock], CultureInfo.InvariantCulture))
+                : DateTimeOffset.Parse(row[clock], CultureInfo.InvariantCulture);
+            if (row[kind] == "开始检测" || (relative && detector == null))
             {
                 detector = Reset("history", "passive", new());
                 start = stamp;

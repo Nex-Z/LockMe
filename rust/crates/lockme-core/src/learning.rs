@@ -113,6 +113,11 @@ impl Learner {
     pub fn frozen(&self) -> bool {
         self.frozen
     }
+    pub fn pause_after_rollback(&mut self) {
+        self.set_previous(None);
+        self.frozen = true;
+        self.message = Some("新增样本出现误判，已回退并暂停调整");
+    }
 
     /// A user may resume after reviewing a rollback. Keep the cooldown and history.
     pub fn unfreeze(&mut self) {
@@ -142,6 +147,15 @@ impl Learner {
 
     /// Call only at a safe retune point. The caller owns consent and persistence.
     pub fn evaluate(&mut self, unix_ms: u64, policy: Policy) -> Option<Policy> {
+        self.evaluate_enabled(unix_ms, policy, true, true)
+    }
+    pub fn evaluate_enabled(
+        &mut self,
+        unix_ms: u64,
+        policy: Policy,
+        weak: bool,
+        near: bool,
+    ) -> Option<Policy> {
         if self.frozen || self.history.last().is_some_and(|s| s.0 > unix_ms) || !valid(policy) {
             return None;
         }
@@ -160,11 +174,8 @@ impl Learner {
                 return None;
             }
             if worse(&windows, old, policy) {
-                self.previous = None;
-                self.applied = None;
                 self.last_update = Some(unix_ms);
-                self.frozen = true;
-                self.message = Some("新增样本出现误判，已回退并暂停调整");
+                self.pause_after_rollback();
                 return Some(old);
             }
         }
@@ -176,13 +187,19 @@ impl Learner {
             return None;
         }
         let desk_floor = self.desk_reference.map(|t| (t - 4).max(-100));
-        let candidate = match suggest(&windows, policy, self.last_update, desk_floor) {
+        let mut candidate = match suggest(&windows, policy, self.last_update, desk_floor) {
             Err(reason) => {
                 self.message = Some(reason);
                 return None;
             }
             Ok(suggestion) => suggestion,
         };
+        if !weak {
+            candidate.weak_threshold = policy.weak_threshold
+        }
+        if !near {
+            candidate.threshold = policy.threshold
+        }
         if candidate == policy || !small_step(policy, candidate) {
             self.message = Some("当前参数稳定，继续观察");
             return None;
@@ -511,6 +528,21 @@ mod tests {
         let third = copy.evaluate(at + DAY + HOUR, next).unwrap();
         assert!(third.weak_threshold - next.weak_threshold <= 2);
         assert!(third.threshold - third.weak_threshold >= MIN_GAP);
+    }
+
+    #[test]
+    fn independent_threshold_switches_do_not_train_a_pinned_parameter() {
+        let p = Policy::default();
+        for (weak, near) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut m = Learner::default();
+            for h in 0..2 {
+                pair(&mut m, h * HOUR, Near, -66, -90);
+            }
+            let next = m.evaluate_enabled(2 * HOUR, p, weak, near).unwrap_or(p);
+            assert_eq!(p.threshold != next.threshold, near);
+            assert_eq!(p.weak_threshold != next.weak_threshold, weak);
+            assert_eq!(m.last_update().is_some(), weak || near);
+        }
     }
 
     #[test]

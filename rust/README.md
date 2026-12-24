@@ -1,6 +1,8 @@
-# LockMe · Rust 0.9 对照版
+# LockMe · Rust 0.10 测试版
 
-这个分支用于在同一台 Windows 电脑上对比 [v0.8.1](https://github.com/Nex-Z/LockMe/tree/v0.8.1) 和 Rust。对照版能独立读取配对设备的蓝牙广播、判断离开和返回、学习阈值，**仅模拟判定**。它不会接管密码、系统登录、真实锁屏或开机服务。
+这个分支将 [v0.8.1](https://github.com/Nex-Z/LockMe/tree/v0.8.1) 的日常使用路径迁到 Rust。桌面程序、GPUI 界面、V2 登录组件和开机服务都可从 Rust 工作区构建。默认模拟，启用系统动作需要明确确认。保留旧版作为行为对照和恢复选项。
+
+[使用指南](GUIDE.md) · [验证范围和待测场景](VERIFICATION.md) · [风险与恢复](../SECURITY.md)
 
 ![GPUI 面板，全部使用演示数据](panel-demo.png)
 
@@ -9,17 +11,17 @@
 在 Windows x64 上使用 PowerShell 7、Rust stable 的 `x86_64-pc-windows-msvc` 工具链、MSVC 兼容链接器及 Windows 导入库。面板构建还需 MinGW 的 `windres.exe`，以及 Windows SDK 的 `fxc.exe`。没有后者时，脚本会借助 MinGW g++ 和 D3DCompiler 47 编译仓库里的小型 HLSL 工具。以下命令从仓库根目录运行。
 
 ```powershell
-.\rust\Build-Preview.ps1
-.\dist\rust-preview\lockme-host.exe
+.\rust\Build.ps1
+.\dist\rust\lockme-host.exe
 ```
 
-首次构建需下载 Cargo.lock 指定的依赖。缓存齐全后可加 `-Offline`。脚本在 `dist\` 中生成解压目录和 Windows x64 ZIP，仅收录两个程序、[使用说明](PREVIEW.md) 和[对照脚本](tools/Compare.ps1)。若 EXE 已运行且需更新，请先退出 Rust 托盘。构建不修改桌面版。GPUI 的编译缓存位于 `%LOCALAPPDATA%\LockMe\BuildCache\gpui-target`。
+首次构建需下载 Cargo.lock 指定的依赖。缓存齐全后可加 `-Offline`。脚本在 `dist\` 中生成解压目录和 Windows x64 ZIP，仅收录两个程序、[使用说明](GUIDE.md) 和[对照脚本](tools/Compare.ps1)。服务与 DLL 在构建时嵌入主程序，安装时校验版本和路径。直接用 Cargo 生成的无内嵌组件开发版不能安装。若 EXE 已运行且需更新，请先退出 Rust 托盘。GPUI 编译缓存位于 `%LOCALAPPDATA%\LockMe\BuildCache\gpui-target`。
 
 | 入口 | 功能 |
 | --- | --- |
 | `lockme-host.exe` | 启动托盘并显示实时面板，重复启动会定位到已有面板 |
 | `lockme-host.exe --background` | 只启动托盘和监听，不加载 GPUI |
-| `lockme-host.exe --quit` | 请求当前会话的对照版保存并退出 |
+| `lockme-host.exe --quit` | 请求当前会话的 Rust 程序保存并退出 |
 | `lockme-panel.exe --demo` | 独立展示合成曲线和交互，不访问真实设备 |
 
 ## 原生监听与界面
@@ -33,7 +35,7 @@
 
 [学习模块](crates/lockme-core/src/learning.rs) 按设备分开保存桌前、显式回来、显式离开三类证据。它不使用自身判定或系统自动动作作为标签。桌前证据只取自活动本地控制台的默认输入桌面，要求最近 8 秒内有输入。它只能作为人在电脑旁的间接证据。程序不记录输入内容。
 
-- 每类每小时最多保留 60 个读数，总计每类最多 720 个。有效期 14 天。稳定段至少持续 10 秒，相邻读数间隔不超过 5 秒。手动标记时序见[使用说明](PREVIEW.md)。
+- 每类每小时最多保留 60 个读数，总计每类最多 720 个。有效期 14 天。稳定段至少持续 10 秒，相邻读数间隔不超过 5 秒。离开与返回参数支持独立开关。手动标记时序见[使用说明](GUIDE.md)。
 - 每分钟在稳定在场时评估。根据桌前信号偏弱一端、离开信号偏强一端估算区间，至少保持 5 dB 的阈值间隔。样本不足或两组过于接近时保留参数。调整返回阈值还需要独立的回来标记。
 - 没有足够离开标记时，只有三个不同小时的新桌前记录都能回放出可修正的误离开，才会略微下调离开阈值。此路径最多比读取的桌面版基线低 4 dB。每轮至多调整 2 dB，两轮间隔至少 24 小时。
 - 候选参数要通过已标注片段回放。发现新增误判时拒绝应用。后续证据揭示退化时，恢复上一组并暂停学习。用户也可以手动改值或撤销。静默和信号强弱无法独立证明用户身份。
@@ -75,7 +77,7 @@ cargo test --release --locked -p lockme-core --test parity -- --ignored --nocapt
 
 [参考程序](tools/oracle/Program.cs) 直接编译原版的 [Presence.cs](../src/Presence.cs)。[逐步对照](crates/lockme-core/tests/parity.rs) 在 22 组合成轨迹共 6,232 步上比较每步的 14 个字段，包括阶段、滤波、证据计数、确认窗口、截止时间和可否调参。测试包含重复、乱序、强度短暂回落、刚过期与同时到达的事件。
 
-如需追加历史回放，在当前 PowerShell 会话中指定旧版导出的完整 CSV。该模式使用默认被动参数和每一轮的相对时间，只将原始 RSSI 当作输入。其他事件推进时钟。测试清理临时对照文件。
+如需追加历史回放，在当前 PowerShell 会话中指定桌面版导出的完整 CSV 或 Rust 手动导出的检测 CSV。后者使用相对毫秒，省略真实本地时间。两种格式都使用默认被动参数和每一轮的相对时间，只将原始 RSSI 当作输入。其他事件推进时钟。测试清理临时对照文件。
 
 ```powershell
 $env:LOCKME_REPLAY = (Resolve-Path '.\local-recording.csv').Path
@@ -91,7 +93,10 @@ try {
 | 范围 | 状态 |
 | --- | --- |
 | 核心判定与回放 | 被动、混合和初始离开状态均有 C# 对照 |
-| Windows 后台与托盘 | 当前支持用户会话内的单设备被动 BLE，对照模式可与桌面版共存 |
-| GPUI 与学习 | 已有设备切换、实时曲线、手动调参、学习与回退。仍需长时间实测和更多设备覆盖 |
-| 后续验证 | 睡眠与断线恢复实机测试、多日信号漂移、按设备统计误判率与离开和返回耗时 |
-| 系统集成 | 真实锁屏、登录组件及开机服务仍由原版承担，Rust 预览包不含这些组件 |
+| Windows 后台与托盘 | 单设备被动 BLE 或经典蓝牙混合查询，检测与界面独立，使用与原版相同的保护互斥量 |
+| GPUI 与学习 | 设备选择、实时曲线、保护、校准、历史、导出、参数、学习、回退和帮助 |
+| [锁屏策略](crates/lockme-core/src/protection.rs) | 本机空闲、WTS 确认、手动锁屏保护、主动及手动亮屏返回 |
+| [授权与清理](crates/lockme-host/src/setup.rs) | 支持已绑定的长期授权，安装、启用开机服务、撤销均独立确认。旧版临时密码模式未迁入 |
+| [登录组件](crates/lockme-provider) 和 [平台层](crates/lockme-platform) | x64 COM DLL 及与原版长期授权协议兼容的桌面端。原版安装由原版管理 |
+| [开机服务](crates/lockme-boot) | 仅自动启动阶段的 60 秒检测，绑定会话和设备的短时结果。服务不处理密码 |
+| 待验收 | 真实安装与回滚、微软及本地账户登录、睡眠和断线恢复、长时间漂移与不同品牌实测。详见[检查表](VERIFICATION.md) |

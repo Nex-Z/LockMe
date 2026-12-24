@@ -38,6 +38,7 @@ impl Sandbox {
         host.devices = vec![Device {
             id: host.id.clone(),
             name: "Synthetic".into(),
+            classic: None,
             addresses: vec![],
         }];
         host
@@ -190,4 +191,77 @@ fn pause_forgets_live_signals_but_keeps_learning_samples_and_settings() {
     assert!(!restored.profile.learning);
     assert_eq!(restored.profile.learner.label_counts(), [0, 1, 0]);
     assert_eq!(restored.model.snapshot().phase, Phase::Waiting);
+}
+
+#[test]
+fn extended_controls_survive_restart_without_entering_real_mode() {
+    let sandbox = Sandbox::new();
+    let mut host = sandbox.host();
+    let background = host.settings.background;
+    let rules = host.profile.rules;
+    host.devices[0].classic = Some(123);
+    for action in [
+        "background",
+        "keep_days:30",
+        "auto_weak",
+        "auto_near",
+        "leave_s:+1",
+        "pace:5",
+    ] {
+        host.user(action, NOW);
+    }
+    host.user("mode:lock:stale", NOW);
+    assert!(!host.automation.enabled());
+    let loaded = sandbox.host();
+    assert_eq!(loaded.profile.rules.leave_s, rules.leave_s + 1);
+    assert_eq!(loaded.profile.pace, 5);
+    assert!(!loaded.profile.auto_weak && !loaded.profile.auto_near);
+    assert_ne!(loaded.settings.background, background);
+    assert_eq!(loaded.settings.keep_days, 30);
+    assert_eq!(loaded.profile.behavior, Behavior::Simulate);
+    assert_eq!(loaded.profile.undo, Some(rules));
+}
+
+#[test]
+fn selection_drops_old_export_rows_and_confirmations() {
+    let sandbox = Sandbox::new();
+    let mut h = sandbox.host();
+    h.profile.learning = false;
+    h.advance(NOW, Some((NOW, -51)));
+    h.detach();
+    let previous = h.key.clone();
+    assert_eq!(
+        h.features.view(NOW, h.profile.rules, 0, None)["export_count"],
+        1
+    );
+    h.devices.push(Device {
+        id: "A".repeat(64),
+        name: "Second".into(),
+        classic: None,
+        addresses: vec![],
+    });
+    h.user("select:1", NOW + 1);
+    assert_eq!(
+        h.features.view(NOW, h.profile.rules, 0, None)["export_count"],
+        0
+    );
+    assert_ne!(h.key, previous);
+    assert_eq!(h.selected(), Some(1));
+}
+
+#[test]
+#[ignore = "Read-only check for an existing LockMe deployment on an unlocked console"]
+fn local_integration_check() {
+    let (id, _) = store::preferences(&store::root().unwrap());
+    assert!(!id.is_empty());
+    let mut automation = Automation::default();
+    let metadata = automation.view(&id, true, false);
+    eprintln!(
+        "{} · {} · {}",
+        metadata["component"], metadata["boot_status"], metadata["protection"]
+    );
+    assert_eq!(lockme_platform::session::locked(), Some(false));
+    assert_eq!(metadata["armed"], false);
+    assert_eq!(metadata["can_unlock"], true);
+    assert!(!automation.pending());
 }

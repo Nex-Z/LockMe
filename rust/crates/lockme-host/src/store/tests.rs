@@ -190,7 +190,12 @@ fn restores_only_valid_evidence_without_importing_future_cooldowns() {
     write(
         &f.device_file(&f.preview),
         &Disk {
+            frozen: false,
             rules,
+            behavior: String::new(),
+            pace: 0,
+            auto_weak: None,
+            auto_near: None,
             away: false,
             previous: Some(invalid),
             last: Some(NOW + 1),
@@ -276,4 +281,21 @@ fn journal_rotates_at_utc_midnight_and_retains_unrelated_exports() {
     );
     assert!(second.lines().all(|line| line.split(',').count() == 8));
     assert!(!second.contains(&f.id));
+}
+
+#[test]
+fn rollback_reason_and_manual_resume_survive_restart() {
+    let f = Fixture::new();
+    let mut p = f.load();
+    p.learning = false;
+    p.learner.pause_after_rollback();
+    p.save(&f.preview, &f.id).unwrap();
+    let mut loaded = f.load();
+    assert!(!loaded.learning && loaded.learner.frozen());
+    assert!(loaded.learner.status().contains("回退"));
+    loaded.learner.unfreeze();
+    loaded.learning = true;
+    loaded.save(&f.preview, &f.id).unwrap();
+    let resumed = f.load();
+    assert!(resumed.learning && !resumed.learner.frozen());
 }
