@@ -149,6 +149,18 @@ impl Guard {
         self.change(State::OwnLock(next), text)
     }
     pub fn observe(&mut self, now: u64, rules: Policy, s: Snapshot, raw: Option<i16>) {
+        self.observe_delayed(now, rules, s, raw, 0);
+    }
+    /// Queueing time counts against freshness. A timer tick must never
+    /// renew the most recent packet or disguise a weaker measurement.
+    pub fn observe_delayed(
+        &mut self,
+        now: u64,
+        rules: Policy,
+        s: Snapshot,
+        raw: Option<i16>,
+        age_ms: u64,
+    ) {
         if !matches!(s.phase, Phase::Present | Phase::Returning) {
             self.clear();
             return;
@@ -160,10 +172,17 @@ impl Guard {
         let t = Duration::from_millis(now);
         self.strong.expire(t, rules);
         if let (Some(v), Some(m)) = (raw, s.filtered) {
-            self.strong.observe(t, rules, v, m);
-            if v >= rules.threshold {
-                self.latest = Some(now);
+            let Some(stamp) = now.checked_sub(age_ms).filter(|_| age_ms <= 5000) else {
+                self.clear();
+                return;
+            };
+            if v <= rules.weak_threshold {
+                self.clear();
+                return;
             }
+            self.strong
+                .observe(Duration::from_millis(stamp), rules, v, m);
+            self.latest = (v >= rules.threshold).then_some(stamp);
         }
     }
     pub fn near(&self, now: u64, rules: Policy, s: Snapshot) -> bool {

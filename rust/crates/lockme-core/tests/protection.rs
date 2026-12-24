@@ -320,3 +320,33 @@ fn presence_evidence_requires_distinct_packets_and_expires_before_six_seconds() 
     assert!(guard.near(6_499, policy, detector.snapshot()));
     assert!(!guard.near(6_500, policy, detector.snapshot()));
 }
+
+#[test]
+fn a_new_weak_packet_vetoes_return_even_if_the_median_is_still_strong() {
+    let p = Policy::default();
+    let mut d = Presence::new(p, Mode::Passive).unwrap();
+    let mut guard = Guard::start(Behavior::Wake);
+    for (ms, dbm) in [(0, -52), (1000, -53), (2000, -85)] {
+        let snapshot = d.advance(Duration::from_millis(ms), Some(dbm), None);
+        guard.observe(ms, p, snapshot, Some(dbm));
+        assert!(snapshot.filtered.unwrap() >= p.threshold);
+        assert_eq!(guard.near(ms, p, snapshot), ms == 1000);
+    }
+    guard.observe(2500, p, d.snapshot(), None);
+    assert!(!guard.near(2500, p, d.snapshot()));
+}
+
+#[test]
+fn queued_packets_do_not_gain_a_new_six_second_lifetime() {
+    let p = Policy::default();
+    let mut d = Presence::new(p, Mode::Passive).unwrap();
+    let mut g = Guard::start(Behavior::Wake);
+    for ms in [9000, 10000] {
+        let s = d.advance(Duration::from_millis(ms), Some(-50), None);
+        g.observe_delayed(ms + 4500, p, s, Some(-50), 4500);
+    }
+    assert!(g.near(15999, p, d.snapshot()));
+    assert!(!g.near(16000, p, d.snapshot()));
+    g.observe_delayed(16001, p, d.snapshot(), Some(-50), 5100);
+    assert!(!g.near(16001, p, d.snapshot()));
+}

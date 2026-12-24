@@ -59,6 +59,13 @@ pub enum PolicyError {
 }
 
 impl Policy {
+    /// Lowest signal that can bridge a single dip in return evidence.
+    /// Use a wider type for the difference between two i16 thresholds.
+    fn dip_floor(self) -> i32 {
+        let threshold = i32::from(self.threshold);
+        threshold - 6.min((threshold - i32::from(self.weak_threshold)) / 2)
+    }
+
     fn validate(self) -> Result<Self, PolicyError> {
         if self.leave_s == 0 || self.window_s == 0 || self.hits == 0 {
             return Err(PolicyError::EmptyWindow);
@@ -95,5 +102,22 @@ impl Snapshot {
 
     pub fn can_retune(self) -> bool {
         self.phase == Phase::Present && self.weak_count == 0
+    }
+}
+
+#[test]
+fn return_dip_uses_half_the_gap_capped_at_six_db() {
+    for (weak_threshold, threshold, floor) in [
+        (-70, -65, -67),
+        (-75, -65, -70),
+        (-80, -65, -71),
+        (i16::MIN, i16::MAX, i32::from(i16::MAX) - 6),
+    ] {
+        let policy = Policy {
+            weak_threshold,
+            threshold,
+            ..Policy::default()
+        };
+        assert_eq!(policy.dip_floor(), floor);
     }
 }

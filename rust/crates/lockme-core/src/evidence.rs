@@ -90,10 +90,8 @@ impl StrongEvidence {
             }
         } else if self.count() == 1 && rules.hits > 1 {
             // Bridge one small dip. It never counts as a hit or shifts the deadline.
-            let threshold = i32::from(rules.threshold);
-            let floor = threshold - 6.min((threshold - i32::from(rules.weak_threshold)) / 2);
             if self.dip.is_none()
-                && i32::from(raw.min(filtered)) >= floor
+                && i32::from(raw.min(filtered)) >= rules.dip_floor()
                 && now - self.hits[0] <= FILTER_WINDOW
             {
                 self.dip = Some(now);
