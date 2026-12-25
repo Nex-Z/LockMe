@@ -184,7 +184,7 @@ impl Panel {
                             // A live chart scrolls with time. A paused or empty panel
                             // only needs repainting when the displayed values change.
                             if latest != panel.state
-                                || (panel.page == Page::Live
+                                || (matches!(panel.page, Page::Live | Page::Signal)
                                     && !latest.paused
                                     && !latest.history.is_empty())
                             {
@@ -288,6 +288,8 @@ fn demo_page(args: impl Iterator<Item = std::ffi::OsString>) -> Page {
     let mut args = args.skip_while(|s| s != "--demo").skip(1);
     match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("protection") => Page::Protection,
+        Some("devices") => Page::Devices,
+        Some("signal") => Page::Signal,
         Some("learning") => Page::Learning,
         Some("rules") => Page::Rules,
         Some("history") => Page::History,
@@ -322,7 +324,7 @@ fn main() {
             }
         })
         .detach();
-        let mut initial = size(px(1030.), px(680.));
+        let mut initial = size(px(864.), px(626.));
         let minimum = size(px(760.), px(420.));
         if let Some(display) = cx.primary_display() {
             let area = display.bounds().size;
@@ -364,6 +366,8 @@ fn main() {
 #[test]
 fn preview_routes_are_isolated_from_live_controls() {
     for (input, page) in [
+        ("signal", Page::Signal),
+        ("devices", Page::Devices),
         ("protection", Page::Protection),
         ("settings", Page::Settings),
         ("unknown", Page::Live),

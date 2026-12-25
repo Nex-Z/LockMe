@@ -4,6 +4,8 @@ use gpui::{Context, px};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     Live,
+    Signal,
+    Devices,
     Protection,
     Learning,
     History,
@@ -13,9 +15,18 @@ pub(crate) enum Page {
 }
 
 impl Page {
+    pub fn is_auxiliary(self) -> bool {
+        matches!(
+            self,
+            Self::Rules | Self::Settings | Self::Devices | Self::Help
+        )
+    }
+
     pub fn name(self) -> &'static str {
         match self {
-            Self::Live => "实时检测",
+            Self::Live => "概览",
+            Self::Signal => "实时信号",
+            Self::Devices => "配对设备",
             Self::Protection => "保护与登录",
             Self::Learning => "学习与校准",
             Self::History => "历史记录",
@@ -41,7 +52,7 @@ pub const MODES: [(&str, &str, &str); 4] = [
     (
         "wake",
         "亮屏解锁",
-        "离开后锁屏。屏幕亮着时返回即尝试解锁，熄屏后等你手动亮屏。",
+        "离开后锁屏。亮屏时返回即尝试解锁，熄屏后等你亮屏。",
     ),
 ];
 
@@ -236,11 +247,15 @@ impl Panel {
             cx.notify();
             return;
         }
-        if matches!(command, "@rules" | "@help") && !matches!(self.page, Page::Rules | Page::Help) {
-            self.back = self.page;
-        }
+        let previous = self.page;
         self.page = match command {
             "@live" => Page::Live,
+            "@signal" => Page::Signal,
+            "@devices" => Page::Devices,
+            select if select.starts_with("select:") => {
+                self.submit(select, cx);
+                Page::Live
+            }
             "@protection" => Page::Protection,
             "@learning" => Page::Learning,
             "@history" => {
@@ -251,7 +266,7 @@ impl Panel {
             "@rules" => Page::Rules,
             "@help" => Page::Help,
             "@escape" => {
-                if self.page == Page::Rules || self.page == Page::Help {
+                if self.page.is_auxiliary() {
                     self.back
                 } else {
                     Page::Live
@@ -278,6 +293,9 @@ impl Panel {
                 return;
             }
         };
+        if self.page.is_auxiliary() && !previous.is_auxiliary() {
+            self.back = previous;
+        }
         self.scroll.set_offset(Default::default());
         cx.notify();
     }

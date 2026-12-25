@@ -9,7 +9,7 @@ impl Panel {
         let available = on && !o.calibrating;
         let mark = s.can_mark();
         let flag = if !on {
-            "先在实时检测中选择设备"
+            "请先从工具栏选择设备"
         } else if !s.learning {
             "学习暂停，已保留当前参数"
         } else if s.paused || !s.monitoring {
@@ -76,7 +76,7 @@ impl Panel {
         } else {
             "无需校准也能使用。每段至少 6 条有效样本，确认建议后才会应用新阈值。".to_owned()
         };
-        let mut wizard = section("可选信号校准   ·   75 秒", "\u{e9d2}")
+        let mut wizard = section("信号校准", "\u{e9d2}")
             .child(
                 row().gap(px(9.)).children(
                     [
@@ -89,11 +89,8 @@ impl Panel {
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .p(px(10.))
-                            .gap(px(3.))
-                            .rounded(px(8.))
-                            .bg(rgb(LIGHT))
-                            .child(strong(title, 13.).text_color(rgb(ACCENT)))
+                            .gap(px(2.))
+                            .child(strong(title, 13.))
                             .child(label(detail, 12., MUTED))
                     }),
                 ),
@@ -109,7 +106,7 @@ impl Panel {
                 if o.cal_done {
                     "重新校准"
                 } else {
-                    "开始校准"
+                    "开始校准（75 秒）"
                 },
                 ready,
             ));

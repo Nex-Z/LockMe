@@ -10,7 +10,7 @@ impl Panel {
         } else {
             &o.mode
         });
-        let mut options = section("离开与返回", "\u{e72e}");
+        let mut options = section("离开与返回", "\u{e72e}").gap(px(8.));
         for (id, name, detail) in MODES {
             let action = format!("mode:{id}");
             let selected = id
@@ -22,19 +22,33 @@ impl Panel {
             let temporary = id == "lock" && s.temporary_lock();
             let enabled = s.can_request(&action)
                 && (temporary || !selected || (!o.armed && id != "simulate"));
-            let title = if selected && !enabled {
-                "已选择"
-            } else if temporary {
-                "始终手动登录"
-            } else if selected {
-                "重新启用"
-            } else if !enabled {
-                "不可用"
+            // Only a distinct recovery action needs a caption; normal rows behave as radio items.
+            let recovery = if temporary {
+                Some("始终手动登录")
+            } else if selected && enabled {
+                Some("重新启用")
             } else {
-                "选择"
+                None
             };
-            let item = row()
-                .gap(px(10.))
+            let control = row()
+                .flex_none()
+                .justify_center()
+                .size(px(16.))
+                .rounded_full()
+                .bg(rgb(if selected { ACCENT } else { 0xffffff }))
+                .border_1()
+                .border_color(rgb(if selected { ACCENT } else { 0xbebec5 }))
+                .when(selected, |d| {
+                    d.child(div().size(px(7.)).rounded_full().bg(rgb(0xffffff)))
+                });
+            let item = flat(cx, &format!("@ask/{action}"), enabled)
+                .gap(px(11.))
+                .justify_start()
+                .w_full()
+                .py(px(2.))
+                .px(px(3.))
+                .when(selected, |d| d.opacity(1.))
+                .child(control)
                 .child(
                     div()
                         .flex()
@@ -42,10 +56,15 @@ impl Panel {
                         .flex_1()
                         .min_w_0()
                         .gap(px(3.))
-                        .child(strong(name, 14.).when(selected, |d| d.text_color(rgb(ACCENT))))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .justify_between()
+                                .child(strong(name, 13.))
+                                .when_some(recovery, |d, text| d.child(label(text, 12., ACCENT))),
+                        )
                         .child(paragraph(detail).text_size(px(12.)).line_height(px(18.))),
-                )
-                .child(choice(cx, &format!("@ask/{action}"), title, enabled, selected).flex_none());
+                );
             options = options.child(item);
             if id != "wake" {
                 options = options.child(divider());
@@ -56,7 +75,7 @@ impl Panel {
         } else if s.offline_downgrade() {
             "已保存的设备暂时离线，仍可切换到「仅模拟」，避免重连时恢复保护。"
         } else if s.selected < 0 {
-            "请先在实时检测页选择设备。"
+            "请先在工具栏打开「设备」，选择一台设备。"
         } else if !s.valid_device() {
             "无法核对当前设备，请先刷新配对设备。"
         } else if !s.monitoring && o.pace != 0 && !o.classic {
@@ -87,7 +106,7 @@ impl Panel {
         };
         let detail = notice.unwrap_or_else(|| {
             if o.mode == "simulate" {
-                "先观察实时检测中的离开和返回，再选择下方的保护方式。"
+                "先在「信号」页确认离开和返回的判断准确，再选择保护方式。"
             } else {
                 &s.status
             }
@@ -107,9 +126,9 @@ impl Panel {
                     .bg(rgb(if warning {
                         0xfff0de
                     } else if o.armed {
-                        0xdff6f0
+                        LIGHT
                     } else {
-                        0xe1f4ee
+                        0xeaeaf0
                     }))
                     .child(
                         icon(
@@ -149,7 +168,7 @@ impl Panel {
                     .child(paragraph(blocked).text_size(px(12.))),
             )
             .when(s.selected < 0, |d| {
-                d.child(primary(cx, "@live", "选择设备", true).id("pick-device"))
+                d.child(primary(cx, "@devices", "选择设备", true).id("pick-device"))
             });
         let guidance = if o.armed {
             "管理授权或开机检测前，请先切换到「仅模拟」。"
@@ -329,11 +348,13 @@ impl Panel {
         } else {
             String::new()
         };
+        // Measure wrapped text at the actual dialog width even in a wide window.
         let prompt = card()
-            .w_full()
-            .max_w(px(565.))
+            .w(px(540.))
+            .flex_none()
             .p(px(23.))
             .gap(px(14.))
+            .shadow_lg()
             .child(
                 row()
                     .gap(px(10.))

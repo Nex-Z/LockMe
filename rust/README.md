@@ -26,7 +26,7 @@ ZIP 和对应的 `.zip.sha256` 使用工作区版本号命名。完整构建需�
 | `lockme-host.exe --quit` | 请求当前会话的 Rust 程序保存并退出 |
 | `lockme-panel.exe` | 双击时交给同目录下的后台程序启动或定位面板 |
 | `lockme-panel.exe --demo` | 独立展示合成曲线和交互，不访问真实设备 |
-| `lockme-panel.exe --demo protection` | 直接预览保护与登录页。也可换成 `learning`、`rules`、`history`、`settings` 或 `help` |
+| `lockme-panel.exe --demo protection` | 直接预览保护与登录页。也可换成 `devices`、`signal`、`learning`、`rules`、`history`、`settings` 或 `help` |
 
 ## 原生监听与界面
 

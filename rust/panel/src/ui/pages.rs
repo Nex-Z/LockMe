@@ -18,19 +18,27 @@ pub(super) fn section(title: &'static str, glyph: &'static str) -> Div {
     )
 }
 
-pub(super) fn choice(
+fn segments() -> Div {
+    row().p(px(2.)).rounded(px(7.)).bg(rgb(0xededf0))
+}
+
+fn choice(
     cx: &mut Context<Panel>,
     cmd: &str,
     text: &'static str,
     enabled: bool,
     selected: bool,
 ) -> Stateful<Div> {
-    button(cx, cmd, text, enabled).when(selected, |d| {
-        d.bg(rgb(LIGHT))
-            .border_color(rgb(0x8ccabc))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(ACCENT))
-    })
+    flat(cx, cmd, enabled)
+        .h(px(24.))
+        .px(px(10.))
+        .rounded(px(5.))
+        .when(selected, |d| {
+            d.bg(rgb(0xffffff))
+                .shadow_sm()
+                .hover(|d| d.bg(rgb(0xffffff)))
+        })
+        .child(label(text, 12., INK).when(selected, |d| d.font_weight(FontWeight::SEMIBOLD)))
 }
 
 pub(super) fn primary(
@@ -43,7 +51,7 @@ pub(super) fn primary(
         .text_color(rgb(0xffffff))
         .bg(rgb(ACCENT))
         .border_color(rgb(ACCENT))
-        .hover(|d| d.bg(rgb(0x075c53)))
+        .hover(|d| d.bg(rgb(0x0561c9)))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
@@ -59,27 +67,34 @@ pub(super) fn toggle(
         .justify_between()
         .child(label(name, 13., INK))
         .child(
-            interactive(cx, cmd.to_owned(), enabled)
-                .h(px(28.))
-                .px(px(4.))
-                .gap(px(7.))
+            flat(cx, cmd, enabled)
+                .h(px(26.))
+                .px(px(3.))
                 .flex_none()
-                .shadow_none()
-                .border_color(gpui::transparent_black())
-                .child(label(
-                    if checked { "开启" } else { "关闭" },
-                    12.,
-                    if checked { ACCENT } else { MUTED },
-                ))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| {
+                        Hint(format!(
+                            "{name} · {}",
+                            if checked { "已开启" } else { "已关闭" }
+                        ))
+                    })
+                    .into()
+                })
                 .child(
                     row()
-                        .w(px(33.))
-                        .h(px(18.))
-                        .px(px(3.))
+                        .w(px(34.))
+                        .h(px(20.))
+                        .px(px(2.))
                         .rounded_full()
-                        .bg(rgb(if checked { ACCENT } else { 0x849b96 }))
+                        .bg(rgb(if checked { 0x1682fa } else { 0xc5c5cb }))
                         .when(checked, |d| d.justify_end())
-                        .child(div().size(px(12.)).rounded_full().bg(rgb(0xffffff))),
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .rounded_full()
+                                .bg(rgb(0xffffff))
+                                .shadow_sm(),
+                        ),
                 ),
         )
 }
@@ -103,13 +118,13 @@ pub(super) fn pair(left: Div, right: Div) -> Div {
 }
 
 pub(super) fn divider() -> Div {
-    div().w_full().h(px(1.)).bg(rgb(0xe2ebe7)).flex_none()
+    div().w_full().h(px(1.)).bg(rgb(LINE)).flex_none()
 }
 
 impl Panel {
     pub(super) fn page_body(&self, cx: &mut Context<Self>, compact: bool, short: bool) -> Div {
         let s = &self.state;
-        let gap = px(if compact { 10. } else { 14. });
+        let gap = px(if compact { 10. } else { 13. });
         let content = match self.page {
             Page::Protection => self.protection(cx),
             Page::Learning => self.training(cx),
@@ -117,7 +132,7 @@ impl Panel {
             Page::Settings => self.settings(cx),
             Page::Rules => self.rules(cx),
             Page::Help => self.help(cx),
-            Page::Live => unreachable!(),
+            Page::Live | Page::Signal | Page::Devices => unreachable!(),
         };
         let feedback = if let Some(text) = self.notice {
             text
@@ -150,12 +165,12 @@ impl Panel {
                 row()
                     .flex_none()
                     .gap(px(9.))
-                    .bg(rgb(0xeff5f2))
-                    .min_h(px(41.))
+                    .bg(rgb(0xf9f9fb))
+                    .min_h(px(34.))
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .px(pad)
-                    .py(px(7.))
+                    .py(px(4.))
                     .child(icon("\u{e946}", ACCENT))
                     .child(
                         paragraph(feedback.to_owned())
@@ -163,6 +178,7 @@ impl Panel {
                                 if self.notice.is_some()
                                     || feedback.contains("失败")
                                     || feedback.contains("无法")
+                                    || feedback.contains("仅本次")
                                 {
                                     AMBER
                                 } else {
@@ -193,7 +209,7 @@ impl Panel {
         let s = &self.state;
         let o = &s.options;
         let ready = !o.mode.is_empty();
-        let mut days = row().gap(px(7.));
+        let mut days = segments();
         for (count, txt) in [
             (0, "关闭"),
             (7, "7 天"),
@@ -207,23 +223,55 @@ impl Panel {
                 choice(cx, &format!("@ask/keep_days:{count}"), txt, ready, picked).px(px(8.)),
             );
         }
-        div().child(pair(
-            section("启动与托盘","\u{e770}")
-                .child(toggle(cx,"@ask/startup","登录 Windows 后自动运行",o.startup,ready))
-                .child(toggle(cx,"@ask/background","登录后仅在托盘运行",o.background,ready))
-                .child(divider())
-                .child(paragraph("登录后启动和开机自动登录相互独立。需要登录前检测时，前往「保护与登录」查看开机设置。"))
-                .child(paragraph("关闭面板后仍会检测。单击托盘图标重新打开，右键可暂停或退出。").text_size(px(12.))),
-            section("设备与登录","\u{e8d7}")
-                .child(paragraph(s.protection_notice().unwrap_or("仅模拟，当前不会自动锁屏。").to_owned()))
-                .child(row().gap(px(9.)).child(button(cx,"@rules","判定参数",true)).child(button(cx,"@protection","保护与授权",true)))
-                .child(divider())
-                .child(row().gap(px(9.)).child(button(cx,"@learning","学习与校准",true)).child(button(cx,"@help","使用帮助",true)))))
-            .child(section("检测记录","\u{e81c}")
-                .child(row().justify_between().child(label("自动保存期限",13.,INK)).child(days))
-                .child(paragraph("日志能反映日常活动。关闭自动保存不会关闭学习功能，设备参数和学习记录单独保留。"))
-                .child(row().gap(px(8.)).child(button(cx,"logs","打开日志文件夹",!self.demo))
-                    .child(button(cx,"@history","历史与导出",true))))
+        let startup = section("启动与托盘", "\u{e770}")
+            .child(toggle(
+                cx,
+                "@ask/startup",
+                "登录 Windows 后自动运行",
+                o.startup,
+                ready,
+            ))
+            .child(divider())
+            .child(toggle(
+                cx,
+                "@ask/background",
+                "启动时仅显示托盘图标",
+                o.background,
+                ready,
+            ))
+            .child(
+                paragraph("关闭窗口后会继续检测。单击托盘图标可重新打开，右键可暂停或退出。")
+                    .text_size(px(12.)),
+            );
+        let records = section("检测记录", "\u{e81c}")
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("日志保留期限", 13., INK))
+                    .child(days),
+            )
+            .child(
+                paragraph("日志可能反映日常活动。关闭日志后，学习记录和设备设置仍会保留。")
+                    .text_size(px(12.)),
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(button(cx, "logs", "打开日志文件夹", !self.demo))
+                    .child(button(cx, "@history", "历史与导出", true)),
+            );
+        div().child(startup).child(records).child(
+            row()
+                .gap(px(10.))
+                .px(px(5.))
+                .child(
+                    paragraph("需要在登录前检测设备？请在「保护」中配置开机登录。")
+                        .text_size(px(12.))
+                        .flex_1(),
+                )
+                .child(button(cx, "@protection", "保护与登录", true))
+                .child(button(cx, "@help", "使用帮助", true)),
+        )
     }
 
     fn history_page(&self, cx: &mut Context<Self>) -> Div {
@@ -299,7 +347,7 @@ fn history_row(values: [&str; 5], heading: bool) -> Div {
     row()
         .gap(px(10.))
         .px(px(9.))
-        .when(heading, |d| d.bg(rgb(0xf0f6f3)).py(px(7.)).rounded(px(6.)))
+        .when(heading, |d| d.bg(rgb(0xf5f5f7)).py(px(7.)).rounded(px(6.)))
         .child(label(values[0].to_owned(), 13., color).w(px(126.)))
         .child(label(values[1].to_owned(), 13., color).w(px(76.)))
         .child(label(values[2].to_owned(), 13., color).w(px(66.)))
@@ -349,7 +397,7 @@ impl Panel {
         let s = &self.state;
         let o = &s.options;
         let edit = s.valid_device() && !o.calibrating;
-        let mut modes = row().gap(px(7.));
+        let mut modes = segments();
         for (n, name) in [
             (0, "仅 BLE"),
             (3, "每 3 秒"),
@@ -409,6 +457,7 @@ impl Panel {
                 .child(paragraph("自动学习按设备分别积累信号样本。走动测试可分别标记离开和回来。若想快速估算两个阈值，可选用 75 秒信号校准。"))
                 .child(paragraph("登录后自动运行和开机登录是两个独立选项。关闭面板可以减少界面资源占用，右键托盘图标可退出后台。")))
             .child(section("键盘操作","\u{e765}")
+                .child(paragraph("Ctrl + 1 至 5 切换概览、信号、保护、学习和历史。Ctrl + D 选择设备，Ctrl + 逗号打开设置。"))
                 .child(paragraph("Tab / Shift + Tab 切换焦点，Enter 或空格执行。Page Up / Page Down 翻页，Home / End 跳至开头或末尾。Esc 取消或返回，F1 打开帮助。")))
     }
 }

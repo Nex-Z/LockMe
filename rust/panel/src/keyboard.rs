@@ -1,6 +1,29 @@
 use crate::{Page, Panel};
 use gpui::{Context, FocusHandle, ScrollHandle, Window};
 
+fn navigation(key: &str) -> Option<&'static str> {
+    match key {
+        "," => Some("@settings"),
+        "d" => Some("@devices"),
+        n => {
+            let i = n.parse::<usize>().ok()?.checked_sub(1)?;
+            crate::ui::TABS.get(i).map(|entry| entry.0)
+        }
+    }
+}
+
+#[test]
+fn navigation_keys_only_change_views() {
+    for (i, (command, _, _)) in crate::ui::TABS.iter().enumerate() {
+        assert_eq!(navigation(&(i + 1).to_string()), Some(*command));
+    }
+    assert_eq!(navigation(","), Some("@settings"));
+    assert_eq!(navigation("d"), Some("@devices"));
+    for invalid in ["0", "6", "@confirm", "pause", "enter"] {
+        assert_eq!(navigation(invalid), None);
+    }
+}
+
 pub(super) struct Keyboard {
     pub active_tab: FocusHandle,
     pub cancel: FocusHandle,
@@ -16,7 +39,18 @@ impl Keyboard {
         cx.observe_keystrokes(|panel, event, window, cx| {
             let key = &event.keystroke;
             let m = key.modifiers;
-            if m.alt || m.platform || m.control || m.function {
+            if m.alt || m.platform || m.function {
+                return;
+            }
+            if m.control {
+                if !m.shift
+                    && panel.request.is_none()
+                    && let Some(cmd) = navigation(&key.key)
+                {
+                    panel.send(cmd, cx);
+                    window.focus(&panel.keyboard.active_tab);
+                    cx.stop_propagation();
+                }
                 return;
             }
             match key.key.as_str() {

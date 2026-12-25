@@ -1,22 +1,23 @@
 mod activity;
-mod dial;
+mod device;
 mod learning;
 mod live;
 mod pages;
 mod protection;
-mod rail;
+mod toolbar;
 use crate::{
     Panel, chart,
     controls::{Page, mode_title},
 };
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+pub(crate) use toolbar::TABS;
 
-const ACCENT: u32 = 0x087769;
-pub(super) const AMBER: u32 = 0xa3571b;
-pub(super) const MUTED: u32 = 0x5b706c;
-const INK: u32 = 0x172d2b;
-const LINE: u32 = 0xdce6e3;
-const LIGHT: u32 = 0xe5f4ee;
+const ACCENT: u32 = 0x096cd9;
+pub(super) const AMBER: u32 = 0xb15b08;
+pub(super) const MUTED: u32 = 0x686871;
+const INK: u32 = 0x1d1d20;
+const LINE: u32 = 0xe0e0e5;
+const LIGHT: u32 = 0xe8f2ff;
 
 struct Hint(String);
 impl Render for Hint {
@@ -58,11 +59,11 @@ fn card() -> Div {
         .flex()
         .flex_col()
         .bg(rgb(0xffffff))
-        .rounded(px(14.))
+        .rounded(px(12.))
         .border_1()
-        .border_color(rgb(0xe3ebe8))
+        .border_color(gpui::rgba(0x28283710))
         .shadow(vec![gpui::BoxShadow {
-            color: gpui::rgba(0x103f3010).into(),
+            color: gpui::rgba(0x1515220a).into(),
             offset: gpui::point(px(0.), px(3.)),
             blur_radius: px(9.),
             spread_radius: px(-3.),
@@ -73,19 +74,18 @@ fn card() -> Div {
 fn icon(code: &'static str, color: u32) -> Div {
     label(code, 16., color)
         .font_family("Segoe Fluent Icons")
+        .font_weight(FontWeight::NORMAL)
         .flex_none()
 }
 
-fn status_chip(text: impl Into<SharedString>, fg: u32, bg: u32) -> Div {
-    row()
-        .flex_none()
-        .gap(px(6.))
-        .h(px(26.))
-        .px(px(10.))
-        .rounded(px(7.))
-        .bg(rgb(bg))
-        .child(div().size(px(7.)).rounded_full().bg(rgb(fg)))
-        .child(label(text, 12., fg).font_weight(FontWeight::SEMIBOLD))
+fn flat(cx: &mut Context<Panel>, cmd: &str, enabled: bool) -> Stateful<Div> {
+    interactive(cx, cmd.to_owned(), enabled)
+        .bg(gpui::transparent_black())
+        .border_color(gpui::transparent_black())
+        .hover(|d| {
+            d.bg(gpui::rgba(0x2424310d))
+                .border_color(gpui::transparent_black())
+        })
 }
 
 fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<Div> {
@@ -125,9 +125,9 @@ fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<
         .key_context(area)
         .tab_stop(true)
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(LIGHT)).border_color(rgb(0x9bcfc1)))
+        .hover(|s| s.bg(rgb(0xf8f8fa)).border_color(rgb(0xcacacf)))
         .active(|s| s.opacity(0.77))
-        .focus(|s| s.border_2().border_color(rgb(0x108477)))
+        .focus(|s| s.border_color(rgb(0x4398fd)))
         .on_click(cx.listener(move |panel, _, window, cx| {
             let page = panel.page;
             panel.send(&cmd, cx);
@@ -139,7 +139,9 @@ fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<
 
 fn button(cx: &mut Context<Panel>, cmd: &str, text: &'static str, enabled: bool) -> Stateful<Div> {
     interactive(cx, cmd.to_owned(), enabled)
-        .h(px(31.))
+        .h(px(27.))
+        .rounded(px(6.))
+        .shadow_xs()
         .px(px(11.))
         .whitespace_nowrap()
         .child(text)
@@ -203,7 +205,7 @@ impl Render for Panel {
         self.keyboard
             .prepare(window, cx, self.request.is_some(), self.state.devices.len());
         let viewport = window.viewport_size();
-        let compact = viewport.width < px(930.) || viewport.height < px(614.);
+        let compact = viewport.width < px(800.) || viewport.height < px(568.);
         let short = viewport.height < px(510.);
         let shell = div()
             .flex()
@@ -211,23 +213,24 @@ impl Render for Panel {
             .font_family("Microsoft YaHei UI")
             .text_color(rgb(INK))
             .text_size(px(13.))
-            .bg(rgb(0xf5f8f7));
+            .bg(rgb(0xf5f5f7));
         if let Some(request) = &self.request {
             return shell
-                .bg(rgb(0xe4eeeb))
+                .bg(rgb(0xeaeaee))
                 .child(self.confirmation(cx, request));
         }
-        let rail = self.rail(
-            cx,
-            compact,
-            short,
-            viewport.width < px(910.) && self.page != Page::Live,
-        );
-        let content = if self.page == Page::Live {
-            self.live(cx, compact, short)
-        } else {
-            self.page_body(cx, compact, short)
+        let picker =
+            self.page == Page::Devices || (self.page == Page::Live && self.state.selected < 0);
+        let content = match self.page {
+            _ if picker => self.devices(cx, compact),
+            Page::Live => self.overview(cx, compact, short),
+            Page::Signal => self.signal(cx, compact, short),
+            _ => self.page_body(cx, compact, short),
         };
-        shell.child(rail).child(content)
+        shell
+            .flex_col()
+            .items_center()
+            .child(self.toolbar(cx, compact, short))
+            .child(content.w_full().max_w(px(980.)))
     }
 }
