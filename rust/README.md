@@ -1,8 +1,8 @@
-# LockMe · Rust 0.11.0 Beta 1
+# LockMe · Rust 0.11.0 Beta 2
 
 这个分支将 [v0.8.1](https://github.com/Nex-Z/LockMe/tree/v0.8.1) 的日常使用路径迁到 Rust。桌面程序、GPUI 界面、V2 登录组件和开机服务都可从 Rust 工作区构建。默认模拟，启用系统动作需要明确确认。保留旧版作为行为对照和恢复选项。
 
-[下载 Windows 11 x64 版](https://github.com/Nex-Z/LockMe/releases/tag/v0.11.0-beta.1) · [使用指南](GUIDE.md) · [验证范围和待测场景](VERIFICATION.md) · [风险与恢复](../SECURITY.md)
+[下载 Windows 11 x64 版](https://github.com/Nex-Z/LockMe/releases/tag/v0.11.0-beta.2) · [使用指南](GUIDE.md) · [验证范围和待测场景](VERIFICATION.md) · [风险与恢复](../SECURITY.md)
 
 ![GPUI 面板，全部使用演示数据](panel-demo.png)
 
