@@ -1,13 +1,36 @@
 use super::*;
-use gpui::{linear_color_stop as stop, linear_gradient, rgba};
 
-pub(crate) const TABS: [(&str, Page, &str); 5] = [
-    ("@live", Page::Live, "概览"),
-    ("@signal", Page::Signal, "信号"),
-    ("@protection", Page::Protection, "保护"),
-    ("@learning", Page::Learning, "学习"),
-    ("@history", Page::History, "历史"),
+pub(crate) const SECTIONS: [(&str, Page, &str); 5] = [
+    ("@live", Page::Live, "\u{e80f}"),
+    ("@signal", Page::Signal, "\u{e9d9}"),
+    ("@protection", Page::Protection, "\u{e72e}"),
+    ("@learning", Page::Learning, "\u{e9d2}"),
+    ("@history", Page::History, "\u{e81c}"),
 ];
+
+fn tools() -> Div {
+    row()
+        .flex_none()
+        .p(px(3.))
+        .gap(px(2.))
+        .rounded_full()
+        .bg(gpui::rgba(0xfffffffa))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::rgba(0x24243710).into(),
+            offset: gpui::point(px(0.), px(1.5)),
+            blur_radius: px(5.),
+            spread_radius: px(-0.5),
+        }])
+}
+
+fn separator() -> Div {
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(px(14.))
+        .bg(rgb(0xe4e4e8))
+        .mx(px(2.))
+}
 
 impl Panel {
     fn tool(
@@ -16,73 +39,104 @@ impl Panel {
         cmd: &'static str,
         page: Page,
         glyph: &'static str,
-    ) -> impl IntoElement + Styled + ParentElement {
+        caption: Option<&'static str>,
+    ) -> impl IntoElement {
         let selected = self.page == page;
+        let color = if selected { ACCENT } else { 0x424249 };
+        let first = self.page == Page::Live && page == Page::Devices;
         flat(cx, cmd, true)
             .id(SharedString::from(format!("tool-{cmd}")))
-            .h(px(30.))
+            .h(px(29.))
             .min_w(px(32.))
+            .rounded_full()
             .gap(px(6.))
             .when(selected, |d| {
-                d.track_focus(&self.keyboard.active_tab).bg(rgb(0xe2e9f5))
+                d.bg(rgb(0xe6f0ff)).hover(|d| d.bg(rgb(0xddeaff)))
+            })
+            .when(first || selected, |d| {
+                d.track_focus(&self.keyboard.nav_focus)
             })
             .tooltip(move |_, cx| cx.new(|_| Hint(page.name().to_owned())).into())
-            .child(icon(glyph, if selected { ACCENT } else { 0x47474d }).text_size(px(17.)))
+            .child(icon(glyph, color).text_size(px(16.)))
+            .when_some(caption, |d, name| {
+                d.px(px(9.)).child(label(name, 13., color))
+            })
+    }
+
+    fn navigation(&self, cx: &mut Context<Self>) -> Div {
+        // These three destinations already have full-sized rows on the overview.
+        let overview = self.page == Page::Live;
+        let show_sections = !overview || self.state.selected < 0;
+        let mut links = tools().child(self.tool(
+            cx,
+            "@devices",
+            Page::Devices,
+            "\u{e772}",
+            (!show_sections).then_some("设备"),
+        ));
+        if show_sections {
+            links = links.child(separator());
+            for (cmd, page, glyph) in SECTIONS.into_iter().skip(1) {
+                links = links.child(self.tool(cx, cmd, page, glyph, None));
+            }
+        } else {
+            links = links.child(separator()).child(self.tool(
+                cx,
+                "@history",
+                Page::History,
+                "\u{e81c}",
+                Some("历史"),
+            ));
+        }
+        row()
+            .gap(px(9.))
+            .flex_1()
+            .when(!overview, |d| {
+                let back = if self.page.is_auxiliary() {
+                    self.back
+                } else {
+                    Page::Live
+                };
+                d.child(
+                    tools().child(
+                        flat(cx, "@escape", true)
+                            .rounded_full()
+                            .h(px(29.))
+                            .px(px(9.))
+                            .gap(px(4.))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| Hint(format!("返回{}  ·  Esc", back.name())))
+                                    .into()
+                            })
+                            .child(icon("\u{e76b}", INK).text_size(px(13.)))
+                            .child(label(
+                                if back == Page::Live {
+                                    "概览"
+                                } else {
+                                    "返回"
+                                },
+                                13.,
+                                INK,
+                            )),
+                    ),
+                )
+            })
+            .child(links)
+            .when(self.demo, |d| d.child(label("演示", 12., AMBER)))
     }
 
     pub(super) fn toolbar(&self, cx: &mut Context<Self>, compact: bool, short: bool) -> Div {
-        let mut tabs = row()
-            .rounded(px(9.))
-            .p(px(2.))
-            .flex_none()
-            .bg(rgba(0x22223314));
-        for (i, (cmd, page, name)) in TABS.into_iter().enumerate() {
-            let selected = self.page == page;
-            if i > 0 {
-                let visible = !selected && self.page != TABS[i - 1].1;
-                tabs = tabs.child(div().h(px(13.)).w(px(1.)).bg(rgba(if visible {
-                    0x19192122
-                } else {
-                    0
-                })));
-            }
-            tabs = tabs.child(
-                flat(cx, cmd, true)
-                    .id(SharedString::from(format!("tab-{cmd}")))
-                    .rounded(px(7.))
-                    .w(px(if compact { 57. } else { 65. }))
-                    .h(px(26.))
-                    .when(selected, |d| {
-                        d.track_focus(&self.keyboard.active_tab)
-                            .bg(rgb(0xffffff))
-                            .border_color(rgba(0x14142508))
-                            .hover(|d| d.bg(rgb(0xffffff)))
-                            .shadow_sm()
-                    })
-                    .child(
-                        label(name, 13., if selected { INK } else { 0x45454c })
-                            .when(selected, |l| l.font_weight(FontWeight::SEMIBOLD)),
-                    ),
-            );
-        }
         let s = &self.state;
-        let left = row()
-            .flex_1()
-            .gap(px(6.))
-            .child(
-                self.tool(cx, "@devices", Page::Devices, "\u{e772}")
-                    .px(px(8.))
-                    .child(label("设备", 13., INK)),
-            )
-            .when(self.demo, |d| d.child(label("演示", 12., AMBER)));
+        let left = self.navigation(cx);
         let pause = flat(cx, "pause", s.selected >= 0 || s.paused)
             .id(if s.paused {
                 "resume-detection"
             } else {
                 "pause-detection"
             })
-            .h(px(30.))
-            .px(px(7.))
+            .h(px(29.))
+            .rounded_full()
+            .px(px(9.))
             .gap(px(5.))
             .tooltip({
                 let msg = if s.paused {
@@ -104,32 +158,20 @@ impl Panel {
                 13.,
                 if s.paused { ACCENT } else { INK },
             ));
-        let right = row()
-            .flex_1()
-            .gap(px(3.))
-            .justify_end()
+        let right = tools()
             .child(pause)
-            .child(div().w(px(1.)).h(px(15.)).mx(px(4.)).bg(rgb(0xd9d9de)))
-            .child(self.tool(cx, "@rules", Page::Rules, "\u{e9e9}"))
-            .child(self.tool(cx, "@settings", Page::Settings, "\u{e713}"))
-            .child(self.tool(cx, "@help", Page::Help, "\u{e946}"));
+            .child(separator())
+            .child(self.tool(cx, "@rules", Page::Rules, "\u{e9e9}", None))
+            .child(self.tool(cx, "@settings", Page::Settings, "\u{e713}", None))
+            .child(self.tool(cx, "@help", Page::Help, "\u{e946}", None));
         row()
             .flex_none()
             .w_full()
-            .px(px(if compact { 10. } else { 16. }))
-            .h(px(if short { 44. } else { 54. }))
-            .border_b_1()
-            .border_color(rgba(0x21212b19))
-            .bg(linear_gradient(
-                180.,
-                stop(rgb(0xfcfcfd), 0.),
-                stop(rgb(0xf9f9fa), 1.),
-            ))
+            .px(px(if compact { 14. } else { 21. }))
+            .h(px(if short { 47. } else { 60. }))
             .child(left)
-            .child(tabs)
             .child(right)
     }
-
     pub(super) fn heading(&self, cx: &mut Context<Self>, compact: bool, short: bool) -> Div {
         let s = &self.state;
         let (mode, color) = self.mode_status();

@@ -7,14 +7,14 @@ fn navigation(key: &str) -> Option<&'static str> {
         "d" => Some("@devices"),
         n => {
             let i = n.parse::<usize>().ok()?.checked_sub(1)?;
-            crate::ui::TABS.get(i).map(|entry| entry.0)
+            crate::ui::SECTIONS.get(i).map(|entry| entry.0)
         }
     }
 }
 
 #[test]
 fn navigation_keys_only_change_views() {
-    for (i, (command, _, _)) in crate::ui::TABS.iter().enumerate() {
+    for (i, (command, _, _)) in crate::ui::SECTIONS.iter().enumerate() {
         assert_eq!(navigation(&(i + 1).to_string()), Some(*command));
     }
     assert_eq!(navigation(","), Some("@settings"));
@@ -25,7 +25,7 @@ fn navigation_keys_only_change_views() {
 }
 
 pub(super) struct Keyboard {
-    pub active_tab: FocusHandle,
+    pub nav_focus: FocusHandle,
     pub cancel: FocusHandle,
     pub confirm: FocusHandle,
     pub devices: Vec<FocusHandle>,
@@ -48,7 +48,7 @@ impl Keyboard {
                     && let Some(cmd) = navigation(&key.key)
                 {
                     panel.send(cmd, cx);
-                    window.focus(&panel.keyboard.active_tab);
+                    window.focus(&panel.keyboard.nav_focus);
                     cx.stop_propagation();
                 }
                 return;
@@ -56,7 +56,7 @@ impl Keyboard {
             match key.key.as_str() {
                 "f1" if panel.request.is_none() => {
                     panel.send("@help", cx);
-                    window.focus(&panel.keyboard.active_tab);
+                    window.focus(&panel.keyboard.nav_focus);
                 }
                 "tab" => {
                     if m.shift {
@@ -104,7 +104,7 @@ impl Keyboard {
                 }
                 "escape" => {
                     panel.send("@escape", cx);
-                    window.focus(&panel.keyboard.active_tab);
+                    window.focus(&panel.keyboard.nav_focus);
                 }
                 _ => return,
             }
@@ -112,7 +112,7 @@ impl Keyboard {
         })
         .detach();
         Self {
-            active_tab: cx.focus_handle().tab_stop(true),
+            nav_focus: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             confirm: cx.focus_handle().tab_stop(true),
             devices: Vec::new(),
@@ -133,7 +133,7 @@ impl Keyboard {
         if prompt && !in_prompt {
             window.focus(&self.cancel);
         } else if !prompt && in_prompt {
-            window.focus(&self.active_tab);
+            window.focus(&self.nav_focus);
         }
     }
 }

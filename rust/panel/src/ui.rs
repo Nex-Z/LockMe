@@ -9,8 +9,9 @@ use crate::{
     Panel, chart,
     controls::{Page, mode_title},
 };
+use gpui::{Animation, AnimationExt, ease_out_quint};
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb};
-pub(crate) use toolbar::TABS;
+pub(crate) use toolbar::SECTIONS;
 
 const ACCENT: u32 = 0x096cd9;
 pub(super) const AMBER: u32 = 0xb15b08;
@@ -128,13 +129,22 @@ fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<
         .hover(|s| s.bg(rgb(0xf8f8fa)).border_color(rgb(0xcacacf)))
         .active(|s| s.opacity(0.77))
         .focus(|s| s.border_color(rgb(0x4398fd)))
-        .on_click(cx.listener(move |panel, _, window, cx| {
-            let page = panel.page;
-            panel.send(&cmd, cx);
-            if page != panel.page {
-                window.focus(&panel.keyboard.active_tab);
-            }
-        }))
+        .on_click(
+            cx.listener(move |panel, event: &gpui::ClickEvent, window, cx| {
+                let page = panel.page;
+                panel.send(&cmd, cx);
+                let navigating = page != panel.page
+                    || SECTIONS.iter().any(|entry| entry.0 == cmd)
+                    || matches!(cmd.as_str(), "@devices" | "@help" | "@rules" | "@settings");
+                if navigating {
+                    if event.mouse_position().is_some() {
+                        window.blur();
+                    } else {
+                        window.focus(&panel.keyboard.nav_focus);
+                    }
+                }
+            }),
+        )
 }
 
 fn button(cx: &mut Context<Panel>, cmd: &str, text: &'static str, enabled: bool) -> Stateful<Div> {
@@ -231,6 +241,10 @@ impl Render for Panel {
             .flex_col()
             .items_center()
             .child(self.toolbar(cx, compact, short))
-            .child(content.w_full().max_w(px(980.)))
+            .child(content.w_full().max_w(px(980.)).with_animation(
+                ("page", self.page as usize),
+                Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out_quint()),
+                |page, t| page.opacity(0.62 + 0.38 * t),
+            ))
     }
 }
