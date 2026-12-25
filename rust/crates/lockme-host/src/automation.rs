@@ -322,7 +322,13 @@ impl Automation {
                 _ => {}
             }
         }
-        (old != self.guard.status()).then_some(("protection", self.guard.status()))
+        let tag = match self.mode {
+            Behavior::Active if self.guard.armed() => "active_ready",
+            Behavior::Wake if self.guard.armed() => "wake_ready",
+            Behavior::Lock if self.guard.armed() => "lock_ready",
+            _ => "protection",
+        };
+        (old != self.guard.status()).then_some((tag, self.guard.status()))
     }
 
     fn refresh(&mut self, id: &str) {

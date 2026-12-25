@@ -77,6 +77,9 @@ impl Guard {
             ..Default::default()
         }
     }
+    pub fn armed(&self) -> bool {
+        self.state == State::Armed
+    }
     pub fn status(&self) -> &'static str {
         self.status.unwrap_or(if self.mode == Behavior::Simulate {
             "仅模拟"

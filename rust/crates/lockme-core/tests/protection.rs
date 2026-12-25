@@ -23,6 +23,7 @@ const DARK: Console = Console {
 fn armed(mode: Behavior) -> Guard {
     let mut guard = Guard::start(mode);
     assert_eq!(guard.tick(0, DESKTOP, false, true), Action::None);
+    assert_eq!(guard.armed(), mode != Behavior::Simulate);
     guard
 }
 
@@ -54,6 +55,7 @@ fn simulation_never_operates_and_lock_only_never_requests_return() {
 fn startup_away_does_not_arm_and_lock_requires_fifteen_seconds_idle() {
     let mut guard = Guard::start(Behavior::Active);
     assert_eq!(guard.tick(0, DESKTOP, true, false), Action::None);
+    assert!(!guard.armed());
     assert_eq!(guard.tick(1_000, DESKTOP, false, true), Action::None);
     for idle in [10_000, 14_999, 15_000] {
         let pc = Console {

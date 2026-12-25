@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod automation;
+mod boot_report;
+mod boot_time;
 mod features;
 mod package;
 mod panel;

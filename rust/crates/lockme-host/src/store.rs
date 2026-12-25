@@ -25,7 +25,7 @@ fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-fn read(path: &Path) -> Option<Value> {
+pub(crate) fn read(path: &Path) -> Option<Value> {
     let f = File::open(path).ok()?;
     if f.metadata().ok()?.len() > 1024 * 1024 {
         return None;
@@ -33,7 +33,7 @@ fn read(path: &Path) -> Option<Value> {
     serde_json::from_reader(f).ok()
 }
 
-fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = File::create_new(&temp)?;
     let result = (|| {

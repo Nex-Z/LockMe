@@ -1,6 +1,18 @@
 //! Typed, bounded registry reads. Configuration is always in the 64-bit view.
 use super::*;
 use windows_sys::Win32::System::Registry::*;
+
+fn filetime_ms(time: FILETIME) -> Option<u64> {
+    // FILETIME counts 100 ns ticks from 1601. The high bit is invalid for
+    // Windows system times, including the all-ones sentinel.
+    const UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+    let ticks = (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    if ticks > i64::MAX as u64 {
+        return None;
+    }
+    Some(ticks.checked_sub(UNIX_EPOCH)? / 10_000)
+}
+
 pub struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
@@ -54,6 +66,30 @@ impl Key {
                 0 | ERROR_FILE_NOT_FOUND
             )
         }
+    }
+    /// Last write of the entire key in Unix milliseconds, not a per-value timestamp.
+    pub fn last_write_ms(&self) -> Option<u64> {
+        let mut time = FILETIME::default();
+        let status = unsafe {
+            RegQueryInfoKeyW(
+                self.0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut time,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        filetime_ms(time)
     }
     fn read(&self, name: &str, kind: u32, limit: usize) -> Option<Vec<u8>> {
         let mut bytes = vec![0; limit];
@@ -133,5 +169,34 @@ impl Key {
     }
     pub fn delete(&self, name: &str) -> bool {
         unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) == 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(ticks: u64) -> FILETIME {
+        FILETIME {
+            dwHighDateTime: (ticks >> 32) as u32,
+            dwLowDateTime: ticks as u32,
+        }
+    }
+
+    #[test]
+    fn converts_filetime_to_unix_milliseconds_without_rounding_up() {
+        assert_eq!(filetime_ms(at(116_444_736_000_000_000)), Some(0));
+        assert_eq!(filetime_ms(at(116_444_736_000_019_999)), Some(1));
+        assert_eq!(
+            filetime_ms(at(133_444_736_001_230_000)),
+            Some(1_700_000_000_123)
+        );
+    }
+
+    #[test]
+    fn rejects_pre_epoch_and_invalid_filetimes() {
+        for ticks in [0, 116_444_735_999_999_999, 1 << 63, u64::MAX] {
+            assert_eq!(filetime_ms(at(ticks)), None);
+        }
     }
 }

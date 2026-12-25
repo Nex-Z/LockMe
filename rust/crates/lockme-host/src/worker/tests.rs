@@ -464,6 +464,21 @@ fn refresh_resumes_normal_edits_only_after_profile_repair() {
 }
 
 #[test]
+fn one_shot_boot_check_waits_across_desktop_restarts() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("RustPreview");
+    let path = root.join("boot-check.json");
+    let initial = serde_json::json!({"after_ms":now_ms()});
+    store::write(&path, &initial).unwrap();
+    for at_login in [false, true] {
+        let mut check = crate::boot_report::Check::load(&root, at_login).unwrap();
+        assert_eq!(check.status(), "等待下次重启核验");
+        assert!(check.poll(&root, "", "inactive").is_none());
+        assert_eq!(store::read(&path).unwrap(), initial);
+    }
+}
+
+#[test]
 #[ignore = "Read-only check on an already locked Windows console. Do not request a lock."]
 fn existing_lock_blocks_restore() {
     assert_eq!(lockme_platform::session::locked(), Some(true));

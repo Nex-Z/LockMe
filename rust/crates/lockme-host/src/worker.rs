@@ -82,6 +82,7 @@ fn mark_label(mark: Option<(Label, u64)>, now: u64, active: bool) -> Option<Labe
 }
 
 struct Host {
+    boot_check: Option<crate::boot_report::Check>,
     tx: SyncSender<Command>,
     root: PathBuf,
     profile: Profile,
@@ -121,6 +122,7 @@ impl Host {
         let settings = store::Settings::load(&root, keep);
         let journal = Journal::new(&root, settings.keep_days);
         Self {
+            boot_check: None,
             settings,
             automation: Automation::default(),
             features: Features::default(),
@@ -849,6 +851,16 @@ impl Host {
     }
 
     fn tick(&mut self, now: u64) {
+        if let Some(check) = &mut self.boot_check {
+            let current = if self.automation.enabled() {
+                self.automation.effective(self.profile.behavior).label()
+            } else {
+                "inactive"
+            };
+            if let Some((tag, summary)) = check.poll(&self.root, &self.id, current) {
+                self.log(now, tag, summary);
+            }
+        }
         if let Some(deadline) = self.resume_at {
             if now >= deadline {
                 self.resume_at = None;
@@ -1090,6 +1102,10 @@ impl Host {
                 payload.as_object_mut().unwrap().extend(fields);
             }
         }
+        if let Some(check) = &self.boot_check {
+            let boot = payload["boot_status"].as_str().unwrap_or_default();
+            payload["boot_status"] = format!("{boot} · {}", check.status()).into();
+        }
         report_mode(
             &mut payload,
             self.automation.effective(self.profile.behavior),
@@ -1124,6 +1140,10 @@ impl Host {
 
 fn event_loop(tx: SyncSender<Command>, rx: Receiver<Command>, root: PathBuf) {
     let mut host = Host::new(tx, root);
+    host.boot_check = crate::boot_report::Check::load(
+        &host.root,
+        std::env::args().nth(1).as_deref() == Some("--login"),
+    );
     host.connect(true);
     let mut tick = Instant::now();
     let mut last = now_ms();

@@ -75,6 +75,16 @@ cargo test -p lockme-host local_radio_check -- --ignored
 cargo test -p lockme-host local_integration_check -- --ignored
 ```
 
+## 桌面接管与下一次重启核验
+
+以下诊断能力在 Beta 1 标签之后加入。使用已经授权的微软账户时，桌面接管不替换原登录组件或开机服务。退出旧版桌面程序，确保只保留一个版本的登录后自启。「保护」页的选择和实际保护状态要分别检查。收到新的合格广播后，日志会按实际模式记录 `active_ready`、`wake_ready` 或 `lock_ready`。这些事件只表示已具备离开锁屏条件。确认真实自动解锁还需按顺序看到 `system_lock`、`unlock_begin`、`unlock_accepted` 和 `system_unlock`，中间不能有拒绝、中断或设备丢失。
+
+已经安排一次性核验的本机在 `%LOCALAPPDATA%\LockMe\RustPreview\boot-check.json` 保存请求。文件只包含请求时间 `after_ms`（Unix 毫秒）和 `result`。重启之前 `result` 为 null。程序每次启动读取一次该文件，缺失时跳过。重开程序或注销都不会代替重启。核验只读取现有状态，不会启用保护、发起登录、修改系统授权或重启电脑。
+
+1. 将已绑定的手机放在电脑旁，保持蓝牙开启，使用 Windows「重启」。等待正常登录流程，测试时请保留独立的手动登录方式。
+2. 进入桌面后，Rust 最多等待 75 秒核对本轮服务快照、目标设备、组件取用记录、授权账户、首次登录回执的种类与时间、当前本地桌面。仅全部匹配时写入 `verified`。无回执、过期、普通解锁、仅确认靠近均不能算开机登录成功。
+3. 打开「保护」查看开机登录一栏，或检查上述报告。另看 `started_at_login` 和 `desktop_mode` 了解核验时的桌面状态。没有启动桌面程序就不会产生报告。保留已有结果，后续解锁不会改写。报告用于诊断，不作为认证依据。
+
 ## 仍需在可恢复的测试系统中验收
 
 | 场景 | 应观察到的结果 |
