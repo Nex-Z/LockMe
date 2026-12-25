@@ -42,7 +42,7 @@ impl Panel {
                         .flex_1()
                         .min_w_0()
                         .gap(px(3.))
-                        .child(strong(name, 14.).when(selected, |d| d.text_color(rgb(BLUE))))
+                        .child(strong(name, 14.).when(selected, |d| d.text_color(rgb(ACCENT))))
                         .child(paragraph(detail).text_size(px(12.)).line_height(px(18.))),
                 )
                 .child(choice(cx, &format!("@ask/{action}"), title, enabled, selected).flex_none());
@@ -92,13 +92,7 @@ impl Panel {
                 &s.status
             }
         });
-        let accent = if warning {
-            AMBER
-        } else if o.armed {
-            TEAL
-        } else {
-            BLUE
-        };
+        let accent = if warning { AMBER } else { ACCENT };
         let state = row()
             .flex_none()
             .gap(px(13.))
@@ -115,7 +109,7 @@ impl Panel {
                     } else if o.armed {
                         0xdff6f0
                     } else {
-                        0xe0ebff
+                        0xe1f4ee
                     }))
                     .child(
                         icon(
@@ -190,7 +184,7 @@ impl Panel {
             .child(
                 row()
                     .gap(px(8.))
-                    .child(icon("\u{e770}", BLUE))
+                    .child(icon("\u{e770}", ACCENT))
                     .child(strong("开机登录", 15.)),
             )
             .child(paragraph(if o.boot_status.is_empty() {
@@ -336,7 +330,8 @@ impl Panel {
             String::new()
         };
         let prompt = card()
-            .w(px(565.))
+            .w_full()
+            .max_w(px(565.))
             .p(px(23.))
             .gap(px(14.))
             .child(
@@ -393,6 +388,7 @@ impl Panel {
             .justify_center()
             .flex_1()
             .min_h_0()
+            .px(px(18.))
             .child(prompt)
     }
 }

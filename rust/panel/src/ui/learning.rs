@@ -55,8 +55,8 @@ impl Panel {
             .child(row().justify_between()
                 .child(label(format!("桌前 {} 次",s.desk_count),13.,INK))
                 .child(label(format!("离开 {} 次",s.away_count),13.,AMBER))
-                .child(label(format!("回来 {} 次",s.near_count),13.,TEAL)))
-            .child(paragraph(flag.to_string()).text_color(rgb(if marking {BLUE}else{MUTED})))
+                .child(label(format!("回来 {} 次",s.near_count),13.,ACCENT)))
+            .child(paragraph(flag.to_string()).text_color(rgb(if marking {ACCENT}else{MUTED})))
             .child(row().gap(px(7.))
                 .child(button(cx,"away","标记离开",mark).flex_1().px_0())
                 .child(button(cx,"near","标记回来",mark).flex_1().px_0())
@@ -93,12 +93,12 @@ impl Panel {
                             .gap(px(3.))
                             .rounded(px(8.))
                             .bg(rgb(LIGHT))
-                            .child(strong(title, 13.).text_color(rgb(BLUE)))
+                            .child(strong(title, 13.).text_color(rgb(ACCENT)))
                             .child(label(detail, 12., MUTED))
                     }),
                 ),
             )
-            .child(paragraph(cal_info).text_color(rgb(if o.calibrating { BLUE } else { INK })));
+            .child(paragraph(cal_info).text_color(rgb(if o.calibrating { ACCENT } else { INK })));
         let mut actions = row().gap(px(7.)).flex_wrap();
         if o.calibrating {
             actions = actions.child(button(cx, "cal_cancel", "停止校准", true));

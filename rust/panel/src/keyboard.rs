@@ -30,8 +30,7 @@ impl Keyboard {
                     } else {
                         window.focus_next();
                     }
-                    if panel.page == Page::Live
-                        && panel.request.is_none()
+                    if panel.request.is_none()
                         && let Some(i) = panel
                             .keyboard
                             .devices

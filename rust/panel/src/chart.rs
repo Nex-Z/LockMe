@@ -1,11 +1,54 @@
 use crate::{
     Snapshot, now_ms,
-    ui::{AMBER, BLUE, MUTED, TEAL, label, row},
+    ui::{MUTED, label, row},
 };
 use gpui::{
-    Bounds, PathBuilder, Pixels, Point, Window, canvas, div, fill, point, prelude::*, px, relative,
-    rgb, rgba, size,
+    Bounds, FontWeight, PathBuilder, Pixels, Point, Window, canvas, div, fill, linear_color_stop,
+    linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
+
+const TRACE: u32 = 0x088675;
+const RAW: u32 = 0x87a79f;
+const RETURN: u32 = 0x399ead;
+const DEPART: u32 = 0xcf9141;
+const WINDOW_MS: u64 = 120_000;
+const GAP_MS: u64 = 6_000;
+const RIGHT_PAD: f32 = 7.;
+type Reading = (u64, i16, i16);
+
+// Both grid and labels use these same evenly spaced values. Anchor the centre
+// to the decision thresholds, not the most recent (often noisy) packet.
+fn ticks(readings: &[Reading], near: i16, weak: i16) -> [i32; 5] {
+    let centre = ((f32::from(near) + f32::from(weak)) / 20.).round() as i32 * 10;
+    let distance = |value: i16| (i32::from(value) - centre).abs();
+    let farthest = readings.iter().fold(
+        distance(near).max(distance(weak)),
+        |d, &(_, raw, smooth)| d.max(distance(raw)).max(distance(smooth)),
+    );
+    // Keep at least 40 dB visible and 2 dB of breathing room above and below.
+    let step = ((farthest + 2 + 9) / 10).max(2) * 5;
+    [2, 1, 0, -1, -2].map(|i| centre + step * i)
+}
+
+fn visible(history: &[Reading], end: u64) -> Vec<Reading> {
+    let mut last = None;
+    history
+        .iter()
+        .copied()
+        .filter(|&(t, _, _)| {
+            if t > end || end - t > WINDOW_MS || last.is_some_and(|prev| t <= prev) {
+                return false;
+            }
+            last = Some(t);
+            true
+        })
+        .collect()
+}
+
+fn connected(a: &Reading, b: &Reading) -> bool {
+    b.0.checked_sub(a.0)
+        .is_some_and(|delta| (1..=GAP_MS).contains(&delta))
+}
 
 fn path(window: &mut Window, line: PathBuilder, color: u32) {
     if let Ok(path) = line.build() {
@@ -19,186 +62,283 @@ fn dot(window: &mut Window, p: Point<Pixels>, radius: f32, color: u32) {
     window.paint_quad(fill(rect, rgba(color)).corner_radii(r));
 }
 
-fn paint(
-    bounds: Bounds<Pixels>,
-    window: &mut Window,
-    readings: &[(u64, i16, i16)],
-    end: u64,
+struct Plot {
+    readings: Vec<Reading>,
+    labels: [i32; 5],
     near: i16,
     weak: i16,
-) {
-    let left = bounds.origin.x;
-    let top = bounds.origin.y + px(8.);
-    let width = bounds.size.width - px(5.);
-    let height = bounds.size.height - px(16.);
-    if height <= px(1.) || width <= px(1.) {
-        return;
-    }
-    let y = |dbm: i16| top + height * ((-20. - f32::from(dbm)) / 100.).clamp(0., 1.);
-    let mut grid = PathBuilder::stroke(px(0.85));
-    for i in 0..=5 {
-        grid.move_to(point(left, y(-20 - i * 20)));
-        grid.line_to(point(left + width, y(-20 - i * 20)));
-    }
-    path(window, grid, 0xe0e8f4);
-    for (value, color) in [(near, 0x70b9b5), (weak, 0xe3a05e)] {
-        let mut line = PathBuilder::stroke(px(1.2)).dash_array(&[px(6.), px(4.)]);
-        line.move_to(point(left, y(value)));
-        line.line_to(point(left + width, y(value)));
-        path(window, line, color);
-    }
-    let mut trace = PathBuilder::stroke(px(2.25));
-    let mut last: Option<(u64, Point<Pixels>)> = None;
-    let mut points = vec![];
-    for &(stamp, raw, smooth) in readings {
-        let age = end.saturating_sub(stamp);
-        if age > 120000 {
-            continue;
+    end: u64,
+    live: bool,
+    compact: bool,
+}
+
+impl Plot {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let left = bounds.origin.x;
+        let top = bounds.origin.y + px(8.);
+        let width = bounds.size.width - px(RIGHT_PAD);
+        let height = bounds.size.height - px(16.);
+        if width <= px(1.) || height <= px(1.) {
+            return;
         }
-        let x = left + width * (1. - age as f32 / 120000.);
-        let p = point(x, y(smooth));
-        if last.is_some_and(|(t, _)| stamp >= t && stamp - t <= 6000) {
-            trace.line_to(p);
-        } else {
-            trace.move_to(p);
-            points.push(p);
+        let [hi, _, _, _, lo] = self.labels;
+        let y = |dbm: i32| top + height * ((hi - dbm) as f32 / (hi - lo) as f32);
+        let x = |time: u64| left + width * (1. - (self.end - time) as f32 / WINDOW_MS as f32);
+        let filtered = |&(t, _, level): &Reading| point(x(t), y(i32::from(level)));
+        let mut grid = PathBuilder::stroke(px(0.8)).dash_array(&[px(2.), px(3.)]);
+        for value in self.labels.iter().step_by(if self.compact { 2 } else { 1 }) {
+            grid.move_to(point(left, y(*value)));
+            grid.line_to(point(left + width, y(*value)));
         }
-        dot(window, point(x, y(raw)), 1.6, 0x9bacc6cf);
-        last = Some((stamp, p));
-    }
-    path(window, trace, BLUE);
-    for p in points {
-        dot(window, p, 2., 0x2563ebff);
-    }
-    if let Some((_, p)) = last {
-        dot(window, p, 5., 0x2563eb30);
-        dot(window, p, 3., 0x2563ebff);
+        for quarter in 1..4 {
+            let at = left + width * (quarter as f32 / 4.);
+            grid.move_to(point(at, top));
+            grid.line_to(point(at, top + height));
+        }
+        path(window, grid, 0xdce7e3);
+
+        // Close each contiguous section to its own baseline. Neither the fill
+        // nor the stroke should span a gap in Bluetooth reception.
+        let mut area = PathBuilder::fill();
+        let mut line = PathBuilder::stroke(px(if self.compact { 1.8 } else { 2.15 }));
+        let mut has_segments = false;
+        for run in self.readings.chunk_by(connected) {
+            let first = filtered(&run[0]);
+            if run.len() == 1 {
+                dot(window, first, 2., (TRACE << 8) | 0xff);
+                continue;
+            }
+            has_segments = true;
+            area.move_to(first);
+            line.move_to(first);
+            for packet in &run[1..] {
+                let p = filtered(packet);
+                area.line_to(p);
+                line.line_to(p);
+            }
+            area.line_to(point(x(run[run.len() - 1].0), top + height));
+            area.line_to(point(first.x, top + height));
+            area.close();
+        }
+        if has_segments && let Ok(shape) = area.build() {
+            window.paint_path(
+                shape,
+                linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x13ad9239), 0.),
+                    linear_color_stop(rgba(0x26c4a503), 1.),
+                ),
+            );
+        }
+        for (value, color) in [(self.near, RETURN), (self.weak, DEPART)] {
+            let mut guide = PathBuilder::stroke(px(1.)).dash_array(&[px(6.), px(5.)]);
+            let at = y(i32::from(value));
+            guide.move_to(point(left, at));
+            guide.line_to(point(left + width, at));
+            path(window, guide, color);
+        }
+        for &(time, level, _) in &self.readings {
+            dot(
+                window,
+                point(x(time), y(i32::from(level))),
+                1.5,
+                (RAW << 8) | 0xb0,
+            );
+        }
+        if has_segments {
+            path(window, line, TRACE);
+        }
+        if self.live
+            && let Some(last) = self.readings.last()
+            && self.end - last.0 <= GAP_MS
+        {
+            let p = filtered(last);
+            dot(window, p, 6.5, (TRACE << 8) | 0x24);
+            dot(window, p, 4.1, 0xffffffff);
+            dot(window, p, 2.9, (TRACE << 8) | 0xff);
+        }
     }
 }
 
-fn legend(text: String, color: u32) -> impl IntoElement {
+fn legend(text: String, color: u32, compact: bool) -> impl IntoElement {
+    let mark = match color {
+        RAW => div().size(px(5.)).rounded_full().bg(rgb(color)),
+        TRACE => div().w(px(14.)).h(px(2.5)).rounded_full().bg(rgb(color)),
+        _ => row()
+            .gap(px(3.))
+            .children((0..2).map(|_| div().w(px(6.)).h(px(1.5)).bg(rgb(color)))),
+    };
     row()
         .gap(px(5.))
-        .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
-        .child(label(text, 12., MUTED))
+        .child(mark)
+        .child(label(text, if compact { 11. } else { 12. }, MUTED))
 }
 
 pub(super) fn graph(state: &Snapshot, compact: bool) -> impl IntoElement {
-    let near = state.near;
-    let weak = state.weak;
-    let readings = state.history.clone();
-    let now = now_ms();
     let end = if state.paused {
-        readings.last().map(|t| t.0).unwrap_or(now)
+        state.history.last().map_or_else(now_ms, |r| r.0)
     } else {
-        now
+        now_ms()
     };
-    let empty = readings.iter().all(|s| end.saturating_sub(s.0) > 120000);
-    let plot = canvas(
+    let readings = visible(&state.history, end);
+    let empty = readings.is_empty();
+    let labels = ticks(&readings, state.near, state.weak);
+    let plot = Plot {
+        readings,
+        labels,
+        near: state.near,
+        weak: state.weak,
+        end,
+        live: state.monitoring && !state.paused,
+        compact,
+    };
+    let grid = canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| paint(bounds, window, &readings, end, near, weak),
+        move |bounds, _, window, _| plot.paint(bounds, window),
     )
     .size_full();
-    let labels: &[i16] = if compact {
-        &[-20, -70, -120]
-    } else {
-        &[-20, -40, -60, -80, -100, -120]
-    };
+    let title = row()
+        .justify_between()
+        .flex_none()
+        .child(
+            row()
+                .gap(px(7.))
+                .child(
+                    label("信号趋势", if compact { 13. } else { 15. }, 0x203835)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(label("dBm", 11., MUTED).font_family("Segoe UI").mt(px(2.))),
+        )
+        .child(
+            row()
+                .gap(px(if compact { 9. } else { 14. }))
+                .child(legend("平滑".into(), TRACE, compact))
+                .child(legend("原始".into(), RAW, compact))
+                .child(legend(format!("返回 {}", state.near), RETURN, compact))
+                .child(legend(format!("离开 {}", state.weak), DEPART, compact)),
+        );
+    let values = div()
+        .flex()
+        .flex_col()
+        .h_full()
+        .justify_between()
+        .w(px(30.))
+        .items_end()
+        .children(
+            labels
+                .into_iter()
+                .step_by(if compact { 2 } else { 1 })
+                .map(|value| {
+                    label(value.to_string(), 11., MUTED)
+                        .font_family("Segoe UI")
+                        .line_height(px(16.))
+                }),
+        );
+    let area = div()
+        .flex()
+        .flex_1()
+        .h_full()
+        .relative()
+        .child(grid)
+        .when(empty, |d| {
+            let message = if state.paused {
+                "检测已暂停"
+            } else if !state.monitoring {
+                "等待恢复监听"
+            } else {
+                "等待蓝牙采样"
+            };
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        label(message, 12., MUTED)
+                            .bg(rgb(0xffffff))
+                            .px(px(10.))
+                            .py(px(4.)),
+                    ),
+            )
+        });
+    let timeline = div()
+        .relative()
+        .ml(px(38.))
+        .mr(px(RIGHT_PAD))
+        .h(px(16.))
+        .flex_none()
+        .child(label("2 分钟前", 11., MUTED).absolute().left_0())
+        .children(
+            [(0.25, "90 秒"), (0.5, "60 秒"), (0.75, "30 秒")].map(|(p, text)| {
+                label(text, 11., MUTED)
+                    .absolute()
+                    .left(relative(p))
+                    .ml(px(-24.))
+                    .w(px(48.))
+                    .text_center()
+            }),
+        )
+        .child(
+            label(if state.paused { "暂停时" } else { "现在" }, 11., MUTED)
+                .absolute()
+                .right_0(),
+        );
     div()
         .flex()
         .flex_col()
         .flex_1()
-        .gap(px(if compact { 2. } else { 6. }))
-        .child(
-            row()
-                .justify_between()
-                .child(label("信号趋势", 15., 0x172941).font_weight(gpui::FontWeight::SEMIBOLD))
-                .child(
-                    row()
-                        .gap(px(13.))
-                        .child(legend("平滑".into(), BLUE))
-                        .child(legend("原始".into(), 0x93a5bf))
-                        .child(legend(format!("返回 {near}"), TEAL))
-                        .child(legend(format!("离开 {weak} dBm"), AMBER)),
-                ),
-        )
+        .min_h_0()
+        .gap(px(if compact { 2. } else { 5. }))
+        .child(title)
         .child(
             row()
                 .flex_1()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .h_full()
-                        .justify_between()
-                        .w(px(30.))
-                        .items_end()
-                        .children(
-                            labels
-                                .iter()
-                                .map(|v| label(v.to_string(), 11., MUTED).line_height(px(16.))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .h_full()
-                        .relative()
-                        .child(plot)
-                        .when(empty, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .justify_center()
-                                    .items_center()
-                                    .child(
-                                        label(
-                                            if state.paused {
-                                                "检测已暂停"
-                                            } else if !state.monitoring {
-                                                "等待恢复监听"
-                                            } else {
-                                                "等待蓝牙采样"
-                                            },
-                                            13.,
-                                            MUTED,
-                                        )
-                                        .bg(rgb(0xffffff))
-                                        .px(px(10.))
-                                        .py(px(6.)),
-                                    ),
-                            )
-                        }),
-                ),
+                .min_h_0()
+                .gap(px(8.))
+                .child(values)
+                .child(area),
         )
-        .when(!compact, |d| {
-            d.child(
-                div()
-                    .relative()
-                    .ml(px(36.))
-                    .mr(px(5.))
-                    .h(px(17.))
-                    .flex_none()
-                    .child(label("120 秒前", 11., MUTED).absolute().left_0())
-                    .children([(0.25, "90 秒"), (0.5, "60 秒"), (0.75, "30 秒")].map(
-                        |(p, text)| {
-                            label(text, 11., MUTED)
-                                .absolute()
-                                .left(relative(p))
-                                .ml(px(-24.))
-                                .w(px(48.))
-                                .text_center()
-                        },
-                    ))
-                    .child(
-                        label(if state.paused { "暂停时" } else { "现在" }, 11., MUTED)
-                            .absolute()
-                            .right_0(),
-                    ),
-            )
-        })
+        .when(!compact, |d| d.child(timeline))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_centre_and_coarse_steps_avoid_rescaling_under_normal_noise() {
+        let regular = ticks(&[], -65, -80);
+        assert_eq!(regular, [-50, -60, -70, -80, -90]);
+        assert_eq!(regular, ticks(&[(1, -53, -55), (2, -87, -84)], -65, -80));
+        let wide = ticks(&[(1, -48, -55), (2, -95, -84)], -65, -80);
+        assert_eq!(wide, [-40, -55, -70, -85, -100]);
+    }
+
+    #[test]
+    fn scale_covers_strong_weak_raw_smoothed_and_manual_thresholds() {
+        for &(near, weak) in &[(-40, -100), (-95, -100), (-65, -80), (-48, -56)] {
+            for &(raw, smooth) in &[(-120, -63), (-73, -120), (-20, -51), (-65, -20), (-63, -64)] {
+                let ticks = ticks(&[(0, raw, smooth)], near, weak);
+                for value in [raw, smooth, near, weak] {
+                    assert!((ticks[4] + 2..=ticks[0] - 2).contains(&i32::from(value)));
+                }
+                for pair in ticks.windows(2) {
+                    assert_eq!(pair[0] - pair[1], ticks[0] - ticks[1]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_excludes_future_and_late_packets_and_breaks_at_gaps() {
+        let history = [0, 10, 6010, 6009, 6010, 12011, 120010, 120011].map(|t| (t, -61, -59));
+        let shown = visible(&history, 120010);
+        let sections: Vec<_> = shown.chunk_by(connected).map(|r| r.len()).collect();
+        assert_eq!(sections, [2, 1, 1]);
+        assert_eq!(shown[0].0, 10);
+        assert_eq!(shown[3].0, 120010);
+        assert!(visible(&history, 250000).is_empty());
+    }
 }

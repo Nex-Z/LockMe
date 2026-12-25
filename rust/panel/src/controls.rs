@@ -1,7 +1,7 @@
 use crate::{Panel, Snapshot};
 use gpui::{Context, px};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     Live,
     Protection,
@@ -16,9 +16,9 @@ impl Page {
     pub fn name(self) -> &'static str {
         match self {
             Self::Live => "实时检测",
-            Self::Protection => "保护",
-            Self::Learning => "学习校准",
-            Self::History => "历史",
+            Self::Protection => "保护与登录",
+            Self::Learning => "学习与校准",
+            Self::History => "历史记录",
             Self::Settings => "设置",
             Self::Rules => "判定参数",
             Self::Help => "使用帮助",
@@ -70,7 +70,7 @@ impl Snapshot {
                 _ if self.paused => Some("已暂停保护，继续检测后将重新确认在场"),
                 _ if !self.monitoring => Some("保护未启用，等待检测恢复"),
                 "wake" => Some("保护未启用，等待屏幕状态确认"),
-                _ => Some("保护未启用，请在保护页核对设置"),
+                _ => Some("保护未启用，请在「保护与登录」页核对设置"),
             };
         }
         Some(&o.protection)

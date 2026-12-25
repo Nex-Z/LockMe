@@ -13,7 +13,7 @@ pub(super) fn section(title: &'static str, glyph: &'static str) -> Div {
     card().gap(px(12.)).flex_none().child(
         row()
             .gap(px(8.))
-            .child(icon(glyph, BLUE))
+            .child(icon(glyph, ACCENT))
             .child(strong(title, 15.)),
     )
 }
@@ -27,9 +27,9 @@ pub(super) fn choice(
 ) -> Stateful<Div> {
     button(cx, cmd, text, enabled).when(selected, |d| {
         d.bg(rgb(LIGHT))
-            .border_color(rgb(0x9ebfee))
+            .border_color(rgb(0x8ccabc))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(BLUE))
+            .text_color(rgb(ACCENT))
     })
 }
 
@@ -41,9 +41,9 @@ pub(super) fn primary(
 ) -> Stateful<Div> {
     button(cx, cmd, text, enabled)
         .text_color(rgb(0xffffff))
-        .bg(rgb(BLUE))
-        .border_color(rgb(BLUE))
-        .hover(|d| d.bg(rgb(0x194fc2)))
+        .bg(rgb(ACCENT))
+        .border_color(rgb(ACCENT))
+        .hover(|d| d.bg(rgb(0x075c53)))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
@@ -69,7 +69,7 @@ pub(super) fn toggle(
                 .child(label(
                     if checked { "开启" } else { "关闭" },
                     12.,
-                    if checked { BLUE } else { MUTED },
+                    if checked { ACCENT } else { MUTED },
                 ))
                 .child(
                     row()
@@ -77,7 +77,7 @@ pub(super) fn toggle(
                         .h(px(18.))
                         .px(px(3.))
                         .rounded_full()
-                        .bg(rgb(if checked { BLUE } else { 0x8192a8 }))
+                        .bg(rgb(if checked { ACCENT } else { 0x849b96 }))
                         .when(checked, |d| d.justify_end())
                         .child(div().size(px(12.)).rounded_full().bg(rgb(0xffffff))),
                 ),
@@ -85,7 +85,14 @@ pub(super) fn toggle(
 }
 
 pub(super) fn pair(left: Div, right: Div) -> Div {
-    let column = |d: Div| d.p_0().shadow_none().border_0().flex_1().min_w_0();
+    let column = |d: Div| {
+        d.p_0()
+            .shadow_none()
+            .border_0()
+            .flex_1()
+            .min_w_0()
+            .rounded(px(0.))
+    };
     card()
         .flex_row()
         .flex_none()
@@ -96,11 +103,11 @@ pub(super) fn pair(left: Div, right: Div) -> Div {
 }
 
 pub(super) fn divider() -> Div {
-    div().w_full().h(px(1.)).bg(rgb(0xe5ebf5)).flex_none()
+    div().w_full().h(px(1.)).bg(rgb(0xe2ebe7)).flex_none()
 }
 
 impl Panel {
-    pub(super) fn page_body(&self, cx: &mut Context<Self>, compact: bool) -> Div {
+    pub(super) fn page_body(&self, cx: &mut Context<Self>, compact: bool, short: bool) -> Div {
         let s = &self.state;
         let gap = px(if compact { 10. } else { 14. });
         let content = match self.page {
@@ -112,7 +119,6 @@ impl Panel {
             Page::Help => self.help(cx),
             Page::Live => unreachable!(),
         };
-        let back = matches!(self.page, Page::Rules | Page::Help);
         let feedback = if let Some(text) = self.notice {
             text
         } else if s.options.feedback.is_empty() {
@@ -120,57 +126,15 @@ impl Panel {
         } else {
             s.options.feedback.as_str()
         };
+
+        let pad = px(if compact { 14. } else { 22. });
         div()
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .child(
-                row()
-                    .gap(gap)
-                    .flex_none()
-                    .px(px(19.))
-                    .h(px(if compact { 46. } else { 55. }))
-                    .child(strong(self.page.name(), 19.))
-                    .child(label(s.device.clone(), 13., MUTED).flex_1())
-                    .when(
-                        compact
-                            || (self.page == Page::History && s.options.history_lines.len() > 4),
-                        |d| {
-                            d.child(
-                                button(cx, "@up", "上翻", true)
-                                    .h(px(28.))
-                                    .text_size(px(12.)),
-                            )
-                            .child(
-                                button(cx, "@down", "下翻", true)
-                                    .h(px(28.))
-                                    .text_size(px(12.)),
-                            )
-                        },
-                    )
-                    .when(!matches!(self.page, Page::Settings | Page::Help), |d| {
-                        d.child(label(
-                            s.phase.clone(),
-                            13.,
-                            match s.phase.as_str() {
-                                "在场" | "已返回" => TEAL,
-                                "已离开" | "可能离开" => AMBER,
-                                _ => MUTED,
-                            },
-                        ))
-                    })
-                    .child(
-                        button(
-                            cx,
-                            if back { "@escape" } else { "@live" },
-                            if back { "返回上页" } else { "返回检测" },
-                            true,
-                        )
-                        .h(px(28.))
-                        .text_size(px(12.)),
-                    ),
-            )
+            .child(self.heading(cx, compact, short).px(pad))
             .child(
                 div()
                     .id(self.page.name())
@@ -179,19 +143,20 @@ impl Panel {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(gap)
+                    .px(pad)
                     .child(content.w_full().flex().flex_col().gap(gap).pb(gap)),
             )
             .child(
                 row()
                     .flex_none()
                     .gap(px(9.))
-                    .bg(rgb(0xf8faff))
+                    .bg(rgb(0xeff5f2))
+                    .min_h(px(41.))
                     .border_t_1()
                     .border_color(rgb(LINE))
-                    .px(px(18.))
+                    .px(pad)
                     .py(px(7.))
-                    .child(icon("\u{e946}", BLUE))
+                    .child(icon("\u{e946}", ACCENT))
                     .child(
                         paragraph(feedback.to_owned())
                             .text_color(rgb(
@@ -208,7 +173,19 @@ impl Panel {
                             .line_height(px(18.))
                             .line_clamp(2)
                             .flex_1(),
-                    ),
+                    )
+                    .when(self.scroll.max_offset().height > px(1.), |d| {
+                        d.child(
+                            button(cx, "@up", "上翻", true)
+                                .text_size(px(12.))
+                                .h(px(26.)),
+                        )
+                        .child(
+                            button(cx, "@down", "下翻", true)
+                                .text_size(px(12.))
+                                .h(px(26.)),
+                        )
+                    }),
             )
     }
 
@@ -235,13 +212,13 @@ impl Panel {
                 .child(toggle(cx,"@ask/startup","登录 Windows 后自动运行",o.startup,ready))
                 .child(toggle(cx,"@ask/background","登录后仅在托盘运行",o.background,ready))
                 .child(divider())
-                .child(paragraph("登录后启动和开机自动登录相互独立。需要登录前检测时，前往「保护」查看开机设置。"))
+                .child(paragraph("登录后启动和开机自动登录相互独立。需要登录前检测时，前往「保护与登录」查看开机设置。"))
                 .child(paragraph("关闭面板后仍会检测。单击托盘图标重新打开，右键可暂停或退出。").text_size(px(12.))),
             section("设备与登录","\u{e8d7}")
                 .child(paragraph(s.protection_notice().unwrap_or("仅模拟，当前不会自动锁屏。").to_owned()))
                 .child(row().gap(px(9.)).child(button(cx,"@rules","判定参数",true)).child(button(cx,"@protection","保护与授权",true)))
                 .child(divider())
-                .child(row().gap(px(9.)).child(button(cx,"@learning","学习校准",true)).child(button(cx,"@help","使用帮助",true)))))
+                .child(row().gap(px(9.)).child(button(cx,"@learning","学习与校准",true)).child(button(cx,"@help","使用帮助",true)))))
             .child(section("检测记录","\u{e81c}")
                 .child(row().justify_between().child(label("自动保存期限",13.,INK)).child(days))
                 .child(paragraph("日志能反映日常活动。关闭自动保存不会关闭学习功能，设备参数和学习记录单独保留。"))
@@ -322,7 +299,7 @@ fn history_row(values: [&str; 5], heading: bool) -> Div {
     row()
         .gap(px(10.))
         .px(px(9.))
-        .when(heading, |d| d.bg(rgb(0xf3f7fc)).py(px(7.)).rounded(px(6.)))
+        .when(heading, |d| d.bg(rgb(0xf0f6f3)).py(px(7.)).rounded(px(6.)))
         .child(label(values[0].to_owned(), 13., color).w(px(126.)))
         .child(label(values[1].to_owned(), 13., color).w(px(76.)))
         .child(label(values[2].to_owned(), 13., color).w(px(66.)))
@@ -418,13 +395,13 @@ impl Panel {
     fn help(&self, cx: &mut Context<Self>) -> Div {
         div().child(pair(
             section("检测与保护","\u{e72e}")
-                .child(paragraph("「在场」表示手机信号达到附近条件。请在保护页核对系统保护是否已启用，具体状态以实时说明为准。"))
-                .child(paragraph("先选择手机并观察日常信号，确认熄屏后仍能收到广播。使用「保护」页选择登录方式，再核对设备并确认。"))
+                .child(paragraph("「在场」表示手机信号达到附近条件。请在「保护与登录」页核对系统保护是否已启用，具体状态以实时说明为准。"))
+                .child(paragraph("先选择手机并观察日常信号，确认熄屏后仍能收到广播。使用「保护与登录」页选择登录方式，再核对设备并确认。"))
                 .child(paragraph("旧版正在执行保护时，请先在旧版主动停止。手动锁屏后，使用 Windows 登录选项返回桌面。"))
                 .child(row().gap(px(10.)).child(button(cx,"@protection","保护与授权",true))
                     .child(button(cx,"@rules","判定参数",true))),
             section("Windows 登录","\u{e8d7}")
-                .child(paragraph("自动解锁与开机登录需要本机授权和兼容的 Windows 组件。请在保护页核对账户状态和相关提示。"))
+                .child(paragraph("自动解锁与开机登录需要本机授权和兼容的 Windows 组件。请在「保护与登录」页核对账户状态和相关提示。"))
                 .child(paragraph("本面板不接收密码或 PIN。授权在单独的本机界面中完成。如组件不可用，请继续使用 Windows 原生登录方式。"))
                 .child(paragraph("手机在附近不能证明本人在电脑前。隔墙强信号、遗留手机等情况都有误解锁风险。请始终保留手动登录途径。"))
                 .child(row().child(button(cx,"help","打开使用指南",!self.demo)))))

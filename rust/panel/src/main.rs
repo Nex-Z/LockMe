@@ -283,6 +283,20 @@ fn launch_mode(
     }
 }
 
+// Optional page for layout checks. Only the isolated demo uses this route.
+fn demo_page(args: impl Iterator<Item = std::ffi::OsString>) -> Page {
+    let mut args = args.skip_while(|s| s != "--demo").skip(1);
+    match args.next().as_deref().and_then(|s| s.to_str()) {
+        Some("protection") => Page::Protection,
+        Some("learning") => Page::Learning,
+        Some("rules") => Page::Rules,
+        Some("history") => Page::History,
+        Some("settings") => Page::Settings,
+        Some("help") => Page::Help,
+        _ => Page::Live,
+    }
+}
+
 fn main() {
     let host = std::env::current_exe()
         .ok()
@@ -333,12 +347,35 @@ fn main() {
             window_min_size: Some(minimum),
             ..Default::default()
         };
-        cx.open_window(options, move |_, cx| cx.new(|cx| Panel::new(cx, demo)))
-            .expect("Unable to create panel window");
+        cx.open_window(options, move |_, cx| {
+            cx.new(|cx| {
+                let mut panel = Panel::new(cx, demo);
+                if demo {
+                    panel.page = demo_page(std::env::args_os().skip(1));
+                }
+                panel
+            })
+        })
+        .expect("Unable to create panel window");
         cx.activate(true);
     });
 }
 
+#[test]
+fn preview_routes_are_isolated_from_live_controls() {
+    for (input, page) in [
+        ("protection", Page::Protection),
+        ("settings", Page::Settings),
+        ("unknown", Page::Live),
+        ("mode:active", Page::Live),
+    ] {
+        assert_eq!(demo_page(["--demo".into(), input.into()].into_iter()), page);
+        assert_eq!(
+            demo_page(["--stdio".into(), input.into()].into_iter()),
+            Page::Live
+        );
+    }
+}
 #[test]
 fn only_a_bare_launch_with_a_sibling_host_delegates() {
     assert_eq!(launch_mode(std::iter::empty(), || true), Launch::Host);
