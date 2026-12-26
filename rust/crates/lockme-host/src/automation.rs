@@ -1,8 +1,8 @@
 //! This is the only desktop boundary that can initiate Windows session actions.
 use crate::{package, tray};
 use lockme_core::{
-    Phase, Policy, Snapshot,
-    protection::{Action, Behavior, Console, Guard},
+    group::{GroupGuard as Guard, Member, Strategies},
+    protection::{Action, Behavior, Console},
 };
 use lockme_platform::{APPROVAL, Handle, exchange::Client, reg::Key, session, vault::Binding};
 use windows_sys::{
@@ -45,7 +45,7 @@ pub fn set_startup(enable: bool) -> bool {
         k.delete(APP)
     }
 }
-fn ms() -> u64 {
+pub(crate) fn ms() -> u64 {
     unsafe { GetTickCount64() }
 }
 
@@ -128,14 +128,31 @@ pub struct Automation {
 }
 pub type Event = (&'static str, &'static str);
 impl Automation {
+    pub fn link_status(&self, id: &str) -> Option<&'static str> {
+        self.guard.link_status(id)
+    }
+
     pub fn enabled(&self) -> bool {
         self.lease.is_some()
     }
-    pub fn effective(&self, desired: Behavior) -> Behavior {
-        if self.enabled() { self.mode } else { desired }
+    pub fn adaptive_return(&self) -> bool {
+        self.enabled() && self.guard.adaptive_return()
     }
-    // A missing receipt disables requests, not the independently held lock lease.
-    fn lock_only(&mut self) {
+    pub fn effective(&self, desired: Behavior) -> Behavior {
+        if self.enabled() {
+            self.mode
+        } else if desired.unlock_only() {
+            Behavior::Simulate
+        } else {
+            desired
+        }
+    }
+    // Authorization loss must never introduce permission to lock the desktop.
+    fn disable_unlock(&mut self) {
+        if !self.mode.locks() {
+            self.block("自动解锁不可用，请手动登录，当前仅模拟");
+            return;
+        }
         self.client = None;
         self.mode = Behavior::Lock;
         self.guard = Guard::start(Behavior::Lock);
@@ -186,7 +203,7 @@ impl Automation {
             return self.block("其他版本保护中，本程序仅模拟");
         }
         if mode.automatic() {
-            if mode == Behavior::Wake && c.display.is_none() {
+            if mode.needs_lit_display() && c.display.is_none() {
                 return self.block("屏幕状态未知，未启用亮屏解锁");
             }
             if !package::installed() && !package::legacy() {
@@ -211,7 +228,7 @@ impl Automation {
         let prev = self.display;
         self.display = value;
         if self.enabled() && prev != value {
-            if self.mode == Behavior::Wake
+            if self.mode.needs_lit_display()
                 && value != Some(true)
                 && let Some(c) = &mut self.client
             {
@@ -240,9 +257,8 @@ impl Automation {
     }
     pub fn tick(
         &mut self,
-        rules: Policy,
-        s: Snapshot,
-        sample: Option<(u64, i16)>,
+        strategies: Strategies,
+        members: &[Member<'_>],
         healthy: bool,
     ) -> Option<Event> {
         if !self.enabled() {
@@ -258,17 +274,13 @@ impl Automation {
             self.block("本机会话中断，保护已停止");
             return Some(("interrupt", "会话中断"));
         }
-        let age = sample.map_or(0, |(stamp, _)| {
-            crate::now_ms().checked_sub(stamp).unwrap_or(u64::MAX)
-        });
-        self.guard
-            .observe_delayed(now, rules, s, sample.map(|(_, dbm)| dbm), age);
-        let near = self.guard.near(now, rules, s);
         let old = self.guard.status();
-        match self.guard.tick(now, c, s.phase == Phase::Away, near) {
+        let (action, near) = self.guard.tick(now, c, strategies, members);
+        match action {
             Action::Lock => {
                 let os = console(self.display);
-                if os.locked != Some(false)
+                if !self.mode.locks()
+                    || os.locked != Some(false)
                     || os.idle.is_none_or(|age| age < 15000)
                     || unsafe { LockWorkStation() } == 0
                 {
@@ -276,11 +288,12 @@ impl Automation {
                 }
             }
             Action::Request { wake } => {
-                if !tray::available()
+                if !self.mode.automatic()
+                    || !tray::available()
                     || session::locked() != Some(true)
                     || (!package::installed() && !package::legacy())
                 {
-                    self.lock_only();
+                    self.disable_unlock();
                     return Some(("refused", "未通过登录组件校验"));
                 }
                 if wake {
@@ -289,8 +302,8 @@ impl Automation {
                     }
                 }
                 if !self.client.as_mut().is_some_and(Client::begin) {
-                    self.lock_only();
-                    return Some(("refused", "授权不可用，保留离开锁屏"));
+                    self.disable_unlock();
+                    return Some(("refused", "授权不可用，请手动登录"));
                 }
             }
             Action::None => {}
@@ -301,10 +314,10 @@ impl Automation {
             let safe = tray::available()
                 && near
                 && c.locked == Some(true)
-                && (self.mode != Behavior::Wake || self.display == Some(true));
+                && (!self.mode.needs_lit_display() || self.display == Some(true));
             match link.poll(safe) {
                 Err(error) => {
-                    self.lock_only();
+                    self.disable_unlock();
                     return Some(("refused", error));
                 }
                 Ok(p) if p != self.progress => {
@@ -325,6 +338,8 @@ impl Automation {
         let tag = match self.mode {
             Behavior::Active if self.guard.armed() => "active_ready",
             Behavior::Wake if self.guard.armed() => "wake_ready",
+            Behavior::UnlockActive if self.guard.armed() => "unlock_ready",
+            Behavior::UnlockWake if self.guard.armed() => "unlockwake_ready",
             Behavior::Lock if self.guard.armed() => "lock_ready",
             _ => "protection",
         };
@@ -430,6 +445,26 @@ mod tests {
     }
 
     #[test]
+    fn unlock_only_fails_closed_without_retaining_a_lock_permit() {
+        for mode in [Behavior::UnlockActive, Behavior::UnlockWake] {
+            let handle =
+                unsafe { Handle::take(CreateMutexW(std::ptr::null(), 1, std::ptr::null())) }
+                    .unwrap();
+            let mut a = Automation {
+                mode,
+                guard: Guard::start(mode),
+                lease: Some(Lease(handle)),
+                ..Default::default()
+            };
+            assert_eq!(a.effective(mode), mode);
+            a.disable_unlock();
+            assert_eq!(a.effective(mode), Behavior::Simulate);
+            assert!(!a.enabled() && !a.pending());
+            assert!(a.status().contains("手动登录"));
+        }
+    }
+
+    #[test]
     fn rejected_request_retains_lock_only_and_releases_on_stop() {
         // A private, unnamed handle cannot collide with the live application's mutex.
         let handle =
@@ -441,20 +476,22 @@ mod tests {
             ..Default::default()
         };
         assert!(a.enabled());
-        a.lock_only();
+        a.disable_unlock();
         assert_eq!(a.effective(Behavior::Wake), Behavior::Lock);
         assert!(a.enabled() && !a.pending());
         assert_eq!(
-            a.guard.tick(
-                7000,
-                Console {
-                    locked: Some(true),
-                    display: Some(true),
-                    idle: Some(10)
-                },
-                false,
-                true
-            ),
+            a.guard
+                .tick(
+                    7000,
+                    Console {
+                        locked: Some(true),
+                        display: Some(true),
+                        idle: Some(10)
+                    },
+                    Strategies::default(),
+                    &[]
+                )
+                .0,
             Action::None
         );
         a.stop();

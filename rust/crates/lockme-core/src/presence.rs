@@ -1,6 +1,6 @@
 use super::{
     Mode, Phase, Policy, PolicyError, Snapshot,
-    evidence::{Median, StrongEvidence},
+    evidence::{Median, ReturnTiming, StrongEvidence},
 };
 use std::{collections::VecDeque, time::Duration};
 
@@ -28,6 +28,8 @@ pub struct Presence {
     median: Median,
     filtered: Option<i16>,
     confirmation_start: Option<Duration>,
+    timing: ReturnTiming,
+    accelerated: bool,
     leave_remaining: Option<u64>,
 }
 
@@ -62,6 +64,8 @@ impl Presence {
             median: Median::default(),
             filtered: None,
             confirmation_start: None,
+            timing: ReturnTiming::default(),
+            accelerated: false,
             leave_remaining: None,
         })
     }
@@ -87,10 +91,19 @@ impl Presence {
             && (self.mode != Mode::Mixed || self.last_success.is_some())
     }
 
+    /// True only on the transition that used a shorter confirmation.
+    pub fn accelerated(&self) -> bool {
+        self.accelerated
+    }
+
+    fn wait_s(&self) -> u32 {
+        self.timing.delay_s.unwrap_or(self.policy.unlock_s)
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let now = self.clock.unwrap_or_default();
         let next_deadline = if let Some(start) = self.confirmation_start {
-            start.checked_add(seconds(self.policy.unlock_s))
+            start.checked_add(seconds(self.wait_s()))
         } else if self.leave_remaining.is_some_and(|s| s > 0) {
             self.last_evidence
                 .and_then(|at| at.checked_add(seconds(self.policy.leave_s)))
@@ -110,20 +123,49 @@ impl Presence {
             return_remaining: self.strong.remaining(now, self.policy),
             unlock_remaining: self
                 .confirmation_start
-                .map(|at| u64::from(self.policy.unlock_s).saturating_sub((now - at).as_secs())),
+                .map(|at| u64::from(self.wait_s()).saturating_sub((now - at).as_secs())),
             next_deadline,
         }
+    }
+
+    /// Opt in only for an owned desktop lock. Packet and arrival times must
+    /// share the same clock. Queued readings get the ordinary confirmation.
+    pub fn advance_adaptive(&mut self, now: Duration, sample: Option<(Duration, i16)>) -> Snapshot {
+        let adaptive = self.mode == Mode::Passive
+            && self.policy.hits == 2
+            && self.policy.unlock_s == 3
+            && sample.is_none_or(|(at, _)| {
+                now.checked_sub(at)
+                    .is_some_and(|age| age <= Duration::from_millis(250))
+            });
+        self.step(now, sample, None, adaptive)
     }
 
     /// Pass neither input for a timer tick. Out-of-order events are ignored.
     /// Each source can contribute once at a given timestamp.
     pub fn advance(&mut self, now: Duration, rssi: Option<i16>, probe: Option<bool>) -> Snapshot {
+        self.step(now, rssi.map(|r| (now, r)), probe, false)
+    }
+
+    fn step(
+        &mut self,
+        now: Duration,
+        sample: Option<(Duration, i16)>,
+        probe: Option<bool>,
+        adaptive: bool,
+    ) -> Snapshot {
+        self.accelerated = false;
         if self.clock.is_some_and(|prev| now < prev) {
             return self.snapshot();
         }
         self.clock = Some(now);
         self.expire(now);
-        let raw = rssi.filter(|v| (-126..=20).contains(v) && self.last_ble != Some(now));
+        let raw = sample
+            .map(|(_, v)| v)
+            .filter(|v| (-126..=20).contains(v) && self.last_ble != Some(now));
+        if !adaptive || (sample.is_some() && raw.is_none()) {
+            self.timing = ReturnTiming::default();
+        }
         if let Some(dbm) = raw {
             self.last_ble = Some(now);
             self.filtered = Some(self.median.push(now, dbm));
@@ -142,7 +184,8 @@ impl Presence {
 
         if let Some(last) = self.last_evidence {
             let away = matches!(self.phase, Phase::Away | Phase::Returning);
-            if !away || self.check_return(now, raw) {
+            let stamp = sample.filter(|_| adaptive).map(|(t, _)| t);
+            if !away || self.check_return(now, raw, stamp) {
                 self.check_departure(now, now - last, raw, away);
             }
         }
@@ -161,14 +204,25 @@ impl Presence {
         }
         self.strong.expire(now, self.policy);
         // A new packet cannot repair a gap during confirmation.
-        if !self.ready() {
+        if self.strong.count() == 0 || (self.confirmation_start.is_some() && !self.ready()) {
             self.confirmation_start = None;
+            self.timing = ReturnTiming::default();
         }
     }
 
-    fn check_return(&mut self, now: Duration, raw: Option<i16>) -> bool {
+    fn check_return(&mut self, now: Duration, raw: Option<i16>, stamp: Option<Duration>) -> bool {
         if let (Some(dbm), Some(filtered)) = (raw, self.filtered) {
             self.strong.observe(now, self.policy, dbm, filtered);
+            if let Some(at) = stamp {
+                self.timing.observe(
+                    at,
+                    dbm,
+                    filtered,
+                    self.policy,
+                    self.strong.count(),
+                    self.confirmation_start.is_some(),
+                );
+            }
         }
         self.phase = if self.strong.count() == 0 {
             Phase::Away
@@ -180,9 +234,11 @@ impl Presence {
             return false;
         }
         let start = *self.confirmation_start.get_or_insert(now);
-        if now - start < seconds(self.policy.unlock_s) {
+        if now - start < seconds(self.wait_s()) {
             return false;
         }
+        self.accelerated = now - start < seconds(self.policy.unlock_s);
+        self.timing = ReturnTiming::default();
         self.confirmation_start = None;
         self.strong.clear();
         true

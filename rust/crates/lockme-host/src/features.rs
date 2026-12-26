@@ -46,6 +46,9 @@ impl Features {
     pub fn poll_probe(&mut self, now: u64, pace: u32, classic: Option<u64>) -> Option<bool> {
         self.probes.poll(now, pace, classic)
     }
+    pub fn probe_due(&self) -> u64 {
+        self.probes.due()
+    }
 
     pub fn observe(
         &mut self,
@@ -86,6 +89,7 @@ impl Features {
             "start" => "开始检测",
             "lost" | "suspend" => "停止检测",
             "system_lock" => "系统锁屏",
+            "return_fast" => "稳定信号，提前确认返回",
             "unlock_begin" => "触发返回验证",
             "system_unlock" => "系统解锁",
             "unlock_accepted" => "授权回执成功",

@@ -119,6 +119,21 @@ impl Learner {
     pub fn frozen(&self) -> bool {
         self.frozen
     }
+
+    /// One explicitly marked away packet at the return threshold is enough
+    /// to veto a shorter wait, even in a segment too noisy to fit thresholds.
+    /// Neither automatic unlocks nor inferred absences are training labels.
+    pub fn allows_shorter_wait(&self, now: u64, policy: Policy) -> bool {
+        !self.frozen
+            && !self
+                .history
+                .iter()
+                .rev()
+                .take_while(|(at, _, _)| now.saturating_sub(*at) < RETENTION)
+                .any(|&(at, dbm, label)| {
+                    at > now || (label == Label::Away && dbm >= policy.threshold)
+                })
+    }
     pub fn pause_after_rollback(&mut self) {
         self.set_previous(None);
         self.frozen = true;

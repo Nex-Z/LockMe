@@ -42,6 +42,64 @@ fn confirmed(mode: Behavior, console: Console) -> Guard {
 }
 
 #[test]
+fn shorter_timing_needs_our_lock_and_respects_the_display_mode() {
+    assert!(!confirmed(Behavior::Lock, LOCKED).adaptive_return());
+    for mode in [Behavior::Wake, Behavior::Active] {
+        let mut manual = armed(mode);
+        manual.session(16000, LOCKED);
+        assert!(!manual.adaptive_return());
+        assert!(!requested(mode).adaptive_return());
+        let mut g = confirmed(mode, DARK);
+        assert_eq!(g.adaptive_return(), mode == Behavior::Active);
+        g.display(
+            19000,
+            Console {
+                idle: Some(0),
+                ..LOCKED
+            },
+        );
+        assert!(g.adaptive_return());
+        g.session(20000, DESKTOP);
+        assert!(!g.adaptive_return());
+    }
+}
+
+#[test]
+fn accelerated_confirmation_requests_once_and_rechecks_freshness_while_pending() {
+    for mode in [Behavior::Active, Behavior::Wake] {
+        let rules = Policy::default();
+        let mut g = confirmed(mode, LOCKED);
+        let mut detector = Presence::resume(rules, Mode::Passive, true).unwrap();
+        for (at, raw) in [
+            (20000, Some(-64)),
+            (21093, Some(-64)),
+            (23092, None),
+            (23093, None),
+            (23213, None),
+            (23333, Some(-67)),
+        ] {
+            let t = Duration::from_millis(at);
+            let s = if g.adaptive_return() && detector.snapshot().locked() {
+                detector.advance_adaptive(t, raw.map(|v| (t, v)))
+            } else {
+                detector.advance(t, raw, None)
+            };
+            g.observe(at, rules, s, raw);
+            let near = g.near(at, rules, s);
+            assert_eq!(near, matches!(at, 23093 | 23213));
+            let wanted = if at == 23093 {
+                Action::Request {
+                    wake: mode == Behavior::Active,
+                }
+            } else {
+                Action::None
+            };
+            assert_eq!(g.tick(at, LOCKED, s.phase == Phase::Away, near), wanted);
+        }
+    }
+}
+
+#[test]
 fn simulation_never_operates_and_lock_only_never_requests_return() {
     let mut sim = armed(Behavior::Simulate);
     assert_eq!(sim.tick(15_000, DESKTOP, true, false), Action::None);

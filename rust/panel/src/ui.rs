@@ -1,5 +1,6 @@
 mod activity;
 mod device;
+mod group;
 mod learning;
 mod live;
 mod pages;
@@ -107,6 +108,8 @@ fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<
     let area = match cmd.as_str() {
         "@ask/mode:active"
         | "@ask/mode:wake"
+        | "@ask/mode:unlock"
+        | "@ask/mode:unlockwake"
         | "@ask/boot"
         | "@ask/boot_remove"
         | "cal_start"
@@ -116,6 +119,8 @@ fn interactive(cx: &mut Context<Panel>, cmd: String, enabled: bool) -> Stateful<
         | "cal_export"
         | "@ask/cal_apply"
         | "@ask/reset_learning"
+        | "@ask/link:on"
+        | "@ask/link:off"
         | "logs"
         | "exports"
         | "@history" => "LowerActions",
@@ -229,8 +234,7 @@ impl Render for Panel {
                 .bg(rgb(0xeaeaee))
                 .child(self.confirmation(cx, request));
         }
-        let picker =
-            self.page == Page::Devices || (self.page == Page::Live && self.state.selected < 0);
+        let picker = self.page.shows_devices(&self.state);
         let content = match self.page {
             _ if picker => self.devices(cx, compact),
             Page::Live => self.overview(cx, compact, short),

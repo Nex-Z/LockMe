@@ -76,6 +76,10 @@ impl Probes {
         self.tick(now, pace, classic, start)
     }
 
+    pub fn due(&self) -> u64 {
+        self.due
+    }
+
     fn tick(
         &mut self,
         now: u64,
@@ -124,10 +128,13 @@ impl Probes {
             }
         }
         if self.pending.is_none() && now >= self.due {
-            self.due = now.saturating_add(u64::from(pace) * 1000);
             self.pending = spawn(now, address);
             if self.pending.is_none() {
+                // The shared driver is busy. Keep our place in the queue.
+                // Only a real attempt consumes a full polling interval.
                 self.note = Some("等待上次查询结束");
+            } else {
+                self.due = now.saturating_add(u64::from(pace) * 1000);
             }
         }
         None
@@ -330,10 +337,10 @@ mod tests {
     fn maintains_start_to_start_cadence_and_delivers_once() {
         for pace in [3, 5, 10] {
             let mut p = Probes::default();
-            let (tx, pending) = pending(0);
+            let (tx, first_job) = pending(0);
             p.tick(0, pace, Some(42), |_, addr| {
                 assert_eq!(addr, 42);
-                Some(pending)
+                Some(first_job)
             });
             tx.send((Ok(true), 80)).unwrap();
             assert_eq!(p.tick(100, pace, Some(42), never), Some(true));
@@ -343,7 +350,10 @@ mod tests {
             let due = u64::from(pace) * 1000;
             assert_eq!(p.tick(due - 1, pace, Some(42), never), None);
             p.tick(due, pace, Some(42), |_, _| None);
-            assert_eq!(p.due, 2 * due);
+            assert_eq!(p.due, due);
+            let (_tx, job) = pending(due + 1000);
+            p.tick(due + 1000, pace, Some(42), |_, _| Some(job));
+            assert_eq!(p.due, 2 * due + 1000);
         }
     }
 

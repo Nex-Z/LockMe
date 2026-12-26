@@ -255,13 +255,19 @@ impl Counts {
         if fields.next().is_some() || event.is_empty() {
             return None;
         }
-        if event == "sample" {
+        // Secondary streams have their own presence timelines. Never treat
+        // alternating packets from different devices as departures/returns.
+        let peer = matches!(event.as_bytes(), [b'd', b'2'..=b'8', b'_', ..]);
+        if event == "sample" || (peer && &event[3..] == "sample") {
             stamp.parse::<u64>().ok()?;
             dbm.parse::<i16>().ok()?;
             filtered.parse::<i16>().ok()?;
             self.samples += 1;
         } else if !stamp.is_empty() || !dbm.is_empty() || !filtered.is_empty() {
             return None;
+        }
+        if peer {
+            return Some(());
         }
         match event {
             "system_lock" => {

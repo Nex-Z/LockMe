@@ -4,6 +4,7 @@
 mod chart;
 mod controls;
 mod demo;
+mod group;
 mod keyboard;
 mod ui;
 
@@ -48,6 +49,8 @@ struct Snapshot {
     events: Vec<String>,
     #[serde(flatten)]
     options: Options,
+    #[serde(skip)]
+    demo_connection_locks: Vec<bool>,
 }
 
 #[derive(Deserialize, Default, PartialEq)]
@@ -58,8 +61,21 @@ struct Options {
     quality_warning: bool,
     learning_detail: String,
     device_key: String,
+    connections: Vec<String>,
+    signals: Vec<Option<i16>>,
+    radio_notice: String,
+    refreshing: bool,
+    // None means the host predates the connection and pairing commands.
+    connection_lock: Option<bool>,
+    members: Vec<group::Member>,
+    lock_policy: String,
+    unlock_policy: String,
+    group_status: String,
+    group_damaged: bool,
+    group_issue: bool,
     mode: String,
     saved_mode: String,
+    supports_unlock_only: bool,
     protection: String,
     can_protect: bool,
     can_unlock: bool,
@@ -165,6 +181,7 @@ impl Panel {
         let input = (!demo).then(read_host);
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u8;
+            let mut listing = false;
             loop {
                 Timer::after(Duration::from_millis(250)).await;
                 if let Some(input) = &input {
@@ -173,20 +190,20 @@ impl Panel {
                         let _ = cx.update(|cx| cx.quit());
                         break;
                     }
-                    if msg.latest.is_none() && !msg.invalid {
-                        continue;
-                    }
                     if this
                         .update(cx, |panel, cx| {
-                            let latest = msg.latest.unwrap_or_else(|| {
-                                Snapshot::waiting("数据格式不兼容，请检查两个组件的版本")
+                            let latest = msg.latest.or_else(|| {
+                                msg.invalid.then(|| {
+                                    Snapshot::waiting("数据格式不兼容，请检查两个组件的版本")
+                                })
                             });
                             // A live chart scrolls with time. A paused or empty panel
                             // only needs repainting when the displayed values change.
-                            if latest != panel.state
-                                || (matches!(panel.page, Page::Live | Page::Signal)
-                                    && !latest.paused
-                                    && !latest.history.is_empty())
+                            if let Some(latest) = latest
+                                && (latest != panel.state
+                                    || (matches!(panel.page, Page::Live | Page::Signal)
+                                        && !latest.paused
+                                        && !latest.history.is_empty()))
                             {
                                 if panel
                                     .request
@@ -199,6 +216,15 @@ impl Panel {
                                 }
                                 panel.state = latest;
                                 cx.notify();
+                            }
+                            // Also follow keyboard navigation, first launch and dialogs
+                            // when the host has no changed snapshot to send.
+                            let visible = panel.page.shows_devices(&panel.state)
+                                && panel.request.is_none()
+                                && panel.state.options.connection_lock.is_some();
+                            if visible != listing {
+                                listing = visible;
+                                panel.submit(if visible { "list:on" } else { "list:off" }, cx);
                             }
                         })
                         .is_err()

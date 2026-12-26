@@ -31,6 +31,79 @@ impl Median {
     }
 }
 
+/// Only shortens an existing confirmation. Never supplies a hit to either
+/// Presence or Guard. A new reading always replaces the earlier time credit.
+#[derive(Default)]
+pub(super) struct ReturnTiming {
+    first: Option<(Duration, i16)>,
+    previous: Option<(Duration, i16)>,
+    pub delay_s: Option<u32>,
+}
+
+impl ReturnTiming {
+    pub fn observe(
+        &mut self,
+        stamp: Duration,
+        raw: i16,
+        filtered: i16,
+        policy: Policy,
+        hits: usize,
+        confirming: bool,
+    ) {
+        let previous_delay = self.delay_s.take();
+        let floor = policy.threshold.max(-65);
+        let prev = self.previous.take();
+        if hits == 0 {
+            self.first = None;
+            return;
+        }
+        // A single dip bridged by StrongEvidence breaks the consecutive
+        // pair. It cannot make the second reading sufficient on its own.
+        if hits == 1 {
+            if raw >= policy.threshold {
+                self.first = (raw > floor).then_some((stamp, raw));
+                self.previous = self.first;
+            }
+            return;
+        }
+        let Some((first, initial)) = self.first else {
+            return;
+        };
+        let span = stamp.saturating_sub(first);
+        if raw < floor
+            || filtered < floor
+            || raw.abs_diff(initial) > 3
+            || !(Duration::from_secs(1)..=Duration::from_secs(policy.window_s.into()))
+                .contains(&span)
+        {
+            self.first = None;
+            return;
+        }
+        self.previous = (raw > floor).then_some((stamp, raw));
+        let Some((at, dbm)) = prev else { return };
+        let gap = stamp.saturating_sub(at);
+        if raw.abs_diff(dbm) > 3
+            || !(Duration::from_secs(1)..=Duration::from_secs(3)).contains(&gap)
+        {
+            self.first = None;
+            return;
+        }
+        // A third hit can finish confirmation. If a packet arrives exactly
+        // on the timer, keep the existing deadline only while still stable.
+        if confirming && gap >= Duration::from_millis(1500) && span >= Duration::from_secs(3) {
+            self.delay_s = Some(0);
+        } else if raw > floor && filtered > floor {
+            let margin = raw.min(dbm).min(filtered) - floor;
+            let delay = if margin >= 6 { 1 } else { 2 };
+            self.delay_s = if confirming {
+                previous_delay.map(|s| s.max(delay))
+            } else {
+                Some(delay)
+            };
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct StrongEvidence {
     hits: VecDeque<Duration>,

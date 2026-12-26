@@ -12,6 +12,8 @@ impl Panel {
             ("等待后台", MUTED)
         } else if s.temporary_lock() {
             ("暂时仅锁屏", AMBER)
+        } else if s.unlock_only_unavailable() {
+            ("解锁未就绪", AMBER)
         } else if o.armed {
             (
                 if o.mode == "lock" {
@@ -207,6 +209,22 @@ impl Panel {
                     (0x5ba9ff, 0x0676ef),
                 )
                 .child(div().flex_1())
+                .when(s.has_group() && o.members.len() > 1, |d| {
+                    let lock = crate::group::policy(&o.lock_policy).map_or("", |p| p.lock);
+                    let unlock = if s.has_unlock_member() {
+                        crate::group::policy(&o.unlock_policy).map_or("", |p| p.unlock)
+                    } else {
+                        "仅手动登录"
+                    };
+                    let summary = if s.unlock_only_selected() {
+                        unlock.to_owned()
+                    } else if o.mode == "lock" {
+                        lock.to_owned()
+                    } else {
+                        format!("{lock} / {unlock}")
+                    };
+                    d.child(label(summary, 12., MUTED).min_w_0())
+                })
                 .child(label(mode, 13., color))
                 .child(arrow()),
             )
@@ -305,6 +323,9 @@ impl Panel {
     pub(super) fn devices(&self, cx: &mut Context<Self>, compact: bool) -> Div {
         let s = &self.state;
         let o = &s.options;
+        if s.has_group() {
+            return self.group_devices(cx, compact);
+        }
         let mut list = div()
             .id("devices")
             .flex()
@@ -338,8 +359,10 @@ impl Panel {
                 .child(
                     label(name.clone(), 13., INK)
                         .flex_1()
+                        .min_w_0()
                         .when(active, |d| d.font_weight(FontWeight::SEMIBOLD)),
                 )
+                .child(label(s.radio_summary(index), 12., MUTED).flex_none())
                 .when(active, |d| d.child(icon("\u{e73e}", ACCENT))),
             );
         }
@@ -360,26 +383,38 @@ impl Panel {
                     .child(strong(
                         if o.mode.is_empty() {
                             s.status.clone()
+                        } else if o.refreshing {
+                            "正在读取配对设备…".to_owned()
                         } else {
                             "暂无配对设备".to_owned()
                         },
                         15.,
                     ))
                     .child(label(
-                        "先在 Windows 蓝牙设置里配对手机或手表，再点刷新。",
+                        if o.connection_lock.is_some() {
+                            "点「配对新设备」打开 Windows 蓝牙设置，配对后返回这里。"
+                        } else {
+                            "先在 Windows 蓝牙设置里配对手机或手表，再点刷新。"
+                        },
                         13.,
                         MUTED,
                     )),
             );
         }
-        let hint = if s.paused {
+        let hint = if let Some(msg) = self.notice {
+            msg
+        } else if s.paused {
             "检测已暂停，请在工具栏继续检测。"
         } else if s.selected < 0 && s.status != "请选择配对设备" {
             &s.status
         } else if s.selected < 0 {
             "选择随身携带的设备。先用模拟模式测试离开和返回。"
+        } else if !o.members.is_empty() {
+            "设备列表不完整，请刷新后重新核对。"
+        } else if o.connection_lock.is_some() {
+            "连接状态与广播信号独立显示。可在「判定参数」内开启连接辅助锁屏。"
         } else {
-            "一次仅检测一台设备。切换时将载入该设备的保护设置。"
+            "此版本的后台支持单设备检测。切换时将载入该设备的保护设置。"
         };
         let feedback = if o.feedback.is_empty() {
             s.protection_notice().unwrap_or(&s.status)
@@ -387,11 +422,7 @@ impl Panel {
             &o.feedback
         };
         let gap = if compact { 10. } else { 16. };
-        let head = row()
-            .flex_none()
-            .justify_between()
-            .child(strong("配对设备", 18.))
-            .child(button(cx, "refresh", "刷新", true));
+        let head = self.radio_heading(cx, "配对设备", String::new());
         let sheet = div()
             .flex()
             .flex_col()
@@ -399,7 +430,7 @@ impl Panel {
             .flex_1()
             .min_h_0()
             .max_h(px(160. + 43. * (s.devices.len().clamp(3, 7) as f32)))
-            .max_w(px(540.))
+            .max_w(px(630.))
             .gap(px(gap))
             .child(head)
             .child(pages::paragraph(hint.to_owned()))

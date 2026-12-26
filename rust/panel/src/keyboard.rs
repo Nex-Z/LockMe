@@ -29,6 +29,7 @@ pub(super) struct Keyboard {
     pub cancel: FocusHandle,
     pub confirm: FocusHandle,
     pub devices: Vec<FocusHandle>,
+    pub member_actions: Vec<[FocusHandle; 4]>,
     pub device_scroll: ScrollHandle,
 }
 
@@ -70,6 +71,11 @@ impl Keyboard {
                             .devices
                             .iter()
                             .position(|h| h.is_focused(window))
+                            .or_else(|| {
+                                panel.keyboard.member_actions.iter().position(|actions| {
+                                    actions.iter().any(|h| h.is_focused(window))
+                                })
+                            })
                     {
                         panel.keyboard.device_scroll.scroll_to_item(i);
                     } else if panel.request.is_none() && panel.page != Page::Live {
@@ -89,17 +95,28 @@ impl Keyboard {
                         }
                     }
                 }
-                "home" | "end" if panel.request.is_none() && panel.page != Page::Live => {
-                    let mut offset = panel.scroll.offset();
+                "home" | "end"
+                    if panel.request.is_none()
+                        && (panel.page != Page::Live || panel.state.selected < 0) =>
+                {
+                    let scroll = if panel.page.shows_devices(&panel.state) {
+                        &panel.keyboard.device_scroll
+                    } else {
+                        &panel.scroll
+                    };
+                    let mut offset = scroll.offset();
                     offset.y = if key.key == "end" {
-                        -panel.scroll.max_offset().height
+                        -scroll.max_offset().height
                     } else {
                         gpui::px(0.)
                     };
-                    panel.scroll.set_offset(offset);
+                    scroll.set_offset(offset);
                     cx.notify();
                 }
-                "pageup" | "pagedown" if panel.request.is_none() && panel.page != Page::Live => {
+                "pageup" | "pagedown"
+                    if panel.request.is_none()
+                        && (panel.page != Page::Live || panel.state.selected < 0) =>
+                {
                     panel.send(if key.key == "pageup" { "@up" } else { "@down" }, cx);
                 }
                 "escape" => {
@@ -116,6 +133,7 @@ impl Keyboard {
             cancel: cx.focus_handle().tab_stop(true),
             confirm: cx.focus_handle().tab_stop(true),
             devices: Vec::new(),
+            member_actions: Vec::new(),
             device_scroll: ScrollHandle::new(),
         }
     }
@@ -129,6 +147,9 @@ impl Keyboard {
     ) {
         self.devices
             .resize_with(count, || cx.focus_handle().tab_stop(true));
+        self.member_actions.resize_with(count, || {
+            std::array::from_fn(|_| cx.focus_handle().tab_stop(true))
+        });
         let in_prompt = self.cancel.is_focused(window) || self.confirm.is_focused(window);
         if prompt && !in_prompt {
             window.focus(&self.cancel);

@@ -104,6 +104,17 @@ fn protect(data: &[u8], id: &[u8; 16], encrypt: bool, machine: bool) -> Option<Z
         result
     }
 }
+// Desktop group preferences are per-user, separate from credential material.
+const GROUP_CONTEXT: &[u8; 16] = b"LockMe.Group.v1!";
+pub fn seal_group(json: &[u8]) -> Option<Vec<u8>> {
+    protect(json, GROUP_CONTEXT, true, false).map(|data| data.to_vec())
+}
+pub fn open_group(blob: &[u8]) -> Option<Vec<u8>> {
+    if blob.is_empty() || blob.len() > 4096 {
+        return None;
+    }
+    protect(blob, GROUP_CONTEXT, false, false).map(|data| data.to_vec())
+}
 pub struct Sealed {
     pub machine: Zeroizing<Vec<u8>>,
     pub ticket: Zeroizing<Vec<u8>>,

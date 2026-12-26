@@ -22,7 +22,12 @@ use windows_sys::Win32::{
 };
 
 enum Command {
-    Reading { unix_ms: u64, dbm: i16 },
+    Reading {
+        id: String,
+        generation: u64,
+        unix_ms: u64,
+        dbm: i16,
+    },
     RadioLost,
     Session(bool),
     Display(Option<bool>),

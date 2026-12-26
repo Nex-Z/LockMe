@@ -9,6 +9,8 @@ pub enum Behavior {
     Lock,
     Active,
     Wake,
+    UnlockActive,
+    UnlockWake,
 }
 impl Behavior {
     pub fn parse(value: &str) -> Option<Self> {
@@ -17,6 +19,8 @@ impl Behavior {
             "lock" => Self::Lock,
             "active" => Self::Active,
             "wake" => Self::Wake,
+            "unlock" => Self::UnlockActive,
+            "unlockwake" => Self::UnlockWake,
             _ => return None,
         })
     }
@@ -26,10 +30,21 @@ impl Behavior {
             Self::Lock => "lock",
             Self::Active => "active",
             Self::Wake => "wake",
+            Self::UnlockActive => "unlock",
+            Self::UnlockWake => "unlockwake",
         }
     }
     pub fn automatic(self) -> bool {
-        matches!(self, Self::Active | Self::Wake)
+        matches!(self, Self::Active | Self::Wake) || self.unlock_only()
+    }
+    pub fn unlock_only(self) -> bool {
+        matches!(self, Self::UnlockActive | Self::UnlockWake)
+    }
+    pub fn locks(self) -> bool {
+        matches!(self, Self::Lock | Self::Active | Self::Wake)
+    }
+    pub fn needs_lit_display(self) -> bool {
+        matches!(self, Self::Wake | Self::UnlockWake)
     }
 }
 #[derive(Debug, Default, Clone, Copy)]
@@ -59,6 +74,9 @@ enum State {
     Armed,
     Idle(u64),
     Requested(u64),
+    // Last observed unlocked console after qualifying BLE presence.
+    Monitoring(u64),
+    AwaitingNotice(u64),
     OwnLock(Screen),
     Manual,
 }
@@ -66,9 +84,16 @@ enum State {
 pub struct Guard {
     mode: Behavior,
     state: State,
+    signal: RadioEvidence,
+    departed: bool,
+    status: Option<&'static str>,
+}
+
+/// One radio identity. Never merge measurements from different devices.
+#[derive(Default)]
+pub(super) struct RadioEvidence {
     strong: StrongEvidence,
     latest: Option<u64>,
-    status: Option<&'static str>,
 }
 impl Guard {
     pub fn start(mode: Behavior) -> Self {
@@ -78,7 +103,34 @@ impl Guard {
         }
     }
     pub fn armed(&self) -> bool {
-        self.state == State::Armed
+        matches!(self.state, State::Armed | State::Monitoring(_))
+    }
+    pub(super) fn waiting(&self) -> bool {
+        self.state == State::Waiting
+    }
+    pub(super) fn owns_lock(&self) -> bool {
+        matches!(self.state, State::OwnLock(_))
+    }
+    pub(super) fn needs_lit_display(&self) -> bool {
+        self.mode.needs_lit_display()
+    }
+    pub(super) fn unlock_only(&self) -> bool {
+        self.mode.unlock_only()
+    }
+    pub(super) fn locks(&self) -> bool {
+        self.mode.locks()
+    }
+    /// Permission to vary BLE timing only. Session and wake checks still
+    /// run in tick(), including the requirement for a new post-wake packet.
+    pub fn adaptive_return(&self) -> bool {
+        matches!(
+            (self.mode, self.state),
+            (Behavior::Active | Behavior::UnlockActive, State::OwnLock(_))
+                | (
+                    Behavior::Wake | Behavior::UnlockWake,
+                    State::OwnLock(Screen::Lit | Screen::AfterWake(_))
+                )
+        )
     }
     pub fn status(&self) -> &'static str {
         self.status.unwrap_or(if self.mode == Behavior::Simulate {
@@ -92,8 +144,7 @@ impl Guard {
         self.status = Some(status)
     }
     fn clear(&mut self) {
-        self.strong.clear();
-        self.latest = None;
+        self.signal.clear();
     }
     pub fn reset(&mut self) {
         *self = Self::start(self.mode)
@@ -108,11 +159,18 @@ impl Guard {
             self.reset();
             return;
         }
-        if console.locked != Some(true)
-            || !self.mode.automatic()
-            || !matches!(self.state,State::Requested(at) if now.checked_sub(at).is_some_and(|age|age<5000))
-            || !matches!(console.idle, Some(15000..))
-        {
+        let recent = |at| now.checked_sub(at).is_some_and(|age| age < 5000);
+        let confirmed = match self.state {
+            State::Requested(at) => recent(at) && matches!(console.idle, Some(15000..)),
+            State::Monitoring(at) | State::AwaitingNotice(at) => {
+                self.unlock_only()
+                    && recent(at)
+                    && console.idle.is_some()
+                    && (!self.needs_lit_display() || console.display.is_some())
+            }
+            _ => false,
+        };
+        if console.locked != Some(true) || !self.mode.automatic() || !confirmed {
             self.change(State::Manual, "非本轮锁定或确认失效，请手动登录");
             return;
         }
@@ -123,15 +181,17 @@ impl Guard {
         };
         self.change(
             State::OwnLock(screen),
-            if self.mode == Behavior::Wake && screen != Screen::Lit {
+            if self.needs_lit_display() && screen != Screen::Lit {
                 "已锁定，等待手动亮屏"
+            } else if self.unlock_only() {
+                "Windows 已锁定，等待设备离开并返回"
             } else {
                 "已锁定，等待设备返回"
             },
         );
     }
     pub fn display(&mut self, now: u64, console: Console) {
-        if self.mode != Behavior::Wake || console.locked != Some(true) {
+        if !self.needs_lit_display() || console.locked != Some(true) {
             return;
         }
         let State::OwnLock(prev) = self.state else {
@@ -147,7 +207,7 @@ impl Guard {
             _ => return,
         };
         if matches!(next, Screen::AfterWake(_)) {
-            self.latest = None
+            self.signal.invalidate_latest()
         }
         self.change(State::OwnLock(next), text)
     }
@@ -157,6 +217,29 @@ impl Guard {
     /// Queueing time counts against freshness. A timer tick must never
     /// renew the most recent packet or disguise a weaker measurement.
     pub fn observe_delayed(
+        &mut self,
+        now: u64,
+        rules: Policy,
+        s: Snapshot,
+        raw: Option<i16>,
+        age_ms: u64,
+    ) {
+        self.signal.observe_delayed(now, rules, s, raw, age_ms);
+    }
+    pub fn near(&self, now: u64, rules: Policy, s: Snapshot) -> bool {
+        self.signal.near_stamp(now, rules, s).is_some()
+    }
+}
+
+impl RadioEvidence {
+    pub(super) fn invalidate_latest(&mut self) {
+        self.latest = None;
+    }
+    pub(super) fn clear(&mut self) {
+        self.strong.clear();
+        self.latest = None;
+    }
+    pub(super) fn observe_delayed(
         &mut self,
         now: u64,
         rules: Policy,
@@ -188,15 +271,42 @@ impl Guard {
             self.latest = (v >= rules.threshold).then_some(stamp);
         }
     }
-    pub fn near(&self, now: u64, rules: Policy, s: Snapshot) -> bool {
-        s.phase == Phase::Present
+    pub(super) fn near_stamp(&self, now: u64, rules: Policy, s: Snapshot) -> Option<u64> {
+        let stamp = self.latest?;
+        (s.phase == Phase::Present
             && self.strong.count() >= rules.hits.max(2)
             && s.filtered.is_some_and(|m| m >= rules.threshold)
-            && self
-                .latest
-                .is_some_and(|at| now.checked_sub(at).is_some_and(|d| d < 6000))
+            && now.checked_sub(stamp).is_some_and(|d| d < 6000))
+        .then_some(stamp)
     }
+}
+
+impl Guard {
     pub fn tick(&mut self, now: u64, c: Console, away: bool, near: bool) -> Action {
+        // Single-device callers supply presence and departure separately.
+        // GroupGuard instead verifies the complete departure/return proof
+        // for each individual device before calling tick_with_stamp.
+        let near = if self.unlock_only() {
+            if c.locked == Some(false) {
+                self.departed = self.armed() && !near && (away || self.departed);
+                near && !away
+            } else {
+                self.departed |= self.owns_lock() && away;
+                near && self.departed
+            }
+        } else {
+            near
+        };
+        self.tick_with_stamp(now, c, away, near, self.signal.latest)
+    }
+    pub(super) fn tick_with_stamp(
+        &mut self,
+        now: u64,
+        c: Console,
+        away: bool,
+        near: bool,
+        latest: Option<u64>,
+    ) -> Action {
         use Action::*;
         if self.mode == Behavior::Simulate {
             return None;
@@ -212,11 +322,19 @@ impl Guard {
             return None;
         }
         if locked {
+            // A poll can precede the actual WTS notification. Freeze the
+            // previous desk timestamp; polling cannot extend this interval.
+            if let State::Monitoring(at) | State::AwaitingNotice(at) = self.state
+                && now.checked_sub(at).is_some_and(|age| age < 5000)
+            {
+                self.change(State::AwaitingNotice(at), "等待 Windows 确认锁定");
+                return None;
+            }
             let State::OwnLock(screen) = self.state else {
                 self.change(State::Manual, "Windows 已锁定，请手动登录");
                 return None;
             };
-            if self.mode == Behavior::Wake {
+            if self.needs_lit_display() {
                 if c.display != Some(true) {
                     self.display(now, c);
                     return None;
@@ -231,7 +349,7 @@ impl Guard {
                             );
                             return None;
                         }
-                        if self.latest.is_none_or(|sample| sample < at) {
+                        if latest.is_none_or(|sample| sample < at) {
                             return None;
                         }
                     }
@@ -241,13 +359,24 @@ impl Guard {
             if near && !away && self.mode.automatic() {
                 self.change(State::Manual, "等待 Windows 验证，本轮不再重试");
                 return Request {
-                    wake: self.mode == Behavior::Active,
+                    wake: !self.needs_lit_display(),
                 };
             }
             return None;
         }
-        if matches!(self.state, State::Manual | State::OwnLock(_)) {
+        if matches!(
+            self.state,
+            State::Manual | State::OwnLock(_) | State::AwaitingNotice(_)
+        ) {
             self.reset();
+            return None;
+        }
+        if !self.mode.locks() {
+            if c.idle.is_none() {
+                self.reset();
+            } else if near || self.armed() {
+                self.change(State::Monitoring(now), "仅自动解锁 · 等待 Windows 锁定");
+            }
             return None;
         }
         if !away {

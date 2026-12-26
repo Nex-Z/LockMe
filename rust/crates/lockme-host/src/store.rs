@@ -21,7 +21,7 @@ pub fn root() -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -80,7 +80,10 @@ pub fn preferences(root: &Path) -> (String, u64) {
     } else {
         read(&path).unwrap_or_default()
     };
-    let id = selection.as_str().unwrap_or_default();
+    let id = selection
+        .as_str()
+        .or_else(|| selection.get("anchor")?.as_str())
+        .unwrap_or_default();
     let keep = desktop["KeepDays"].as_u64().unwrap_or(14).min(90);
     (
         if valid_id(id) {
@@ -157,6 +160,8 @@ struct Disk {
     auto_weak: Option<bool>,
     auto_near: Option<bool>,
     #[serde(default)]
+    connection_lock: bool,
+    #[serde(default)]
     away: bool,
     previous: Option<Rules>,
     #[serde(default)]
@@ -174,6 +179,7 @@ pub struct Profile {
     pub pace: u32,
     pub auto_weak: bool,
     pub auto_near: bool,
+    pub connection_lock: bool,
     pub rules: Policy,
     pub away: bool,
     pub base: Policy,
@@ -190,6 +196,7 @@ impl Profile {
             pace: 0,
             auto_weak: true,
             auto_near: true,
+            connection_lock: false,
             rules: Policy::default(),
             away: false,
             base: Policy::default(),
@@ -231,6 +238,7 @@ impl Profile {
             data.pace = saved.pace;
             data.auto_weak = saved.auto_weak.unwrap_or(data.auto_weak);
             data.auto_near = saved.auto_near.unwrap_or(data.auto_near);
+            data.connection_lock = saved.connection_lock;
             data.away = saved.away;
             data.undo = saved.undo.and_then(Rules::get);
             data.learning = saved.learning;
@@ -302,6 +310,7 @@ impl Profile {
                 pace: self.pace,
                 auto_weak: Some(self.auto_weak),
                 auto_near: Some(self.auto_near),
+                connection_lock: self.connection_lock,
                 away: self.away,
                 previous: self.learner.previous().map(Rules::from),
                 frozen: self.learner.frozen(),

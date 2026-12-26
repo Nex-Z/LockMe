@@ -197,6 +197,7 @@ fn restores_only_valid_evidence_without_importing_future_cooldowns() {
             pace: 0,
             auto_weak: None,
             auto_near: None,
+            connection_lock: false,
             away: false,
             previous: Some(invalid),
             last: Some(NOW + 1),

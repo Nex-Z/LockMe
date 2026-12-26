@@ -3,6 +3,7 @@
 //! platform dependencies or authority to decide Windows authentication.
 
 mod evidence;
+pub mod group;
 pub mod learning;
 mod presence;
 pub mod protection;

@@ -18,11 +18,11 @@ pub(super) fn section(title: &'static str, glyph: &'static str) -> Div {
     )
 }
 
-fn segments() -> Div {
+pub(super) fn segments() -> Div {
     row().p(px(2.)).rounded(px(7.)).bg(rgb(0xededf0))
 }
 
-fn choice(
+pub(super) fn choice(
     cx: &mut Context<Panel>,
     cmd: &str,
     text: &'static str,
@@ -179,6 +179,8 @@ impl Panel {
                                     || feedback.contains("失败")
                                     || feedback.contains("无法")
                                     || feedback.contains("仅本次")
+                                    || feedback.contains("未保存")
+                                    || feedback.contains("已变化")
                                 {
                                     AMBER
                                 } else {
@@ -265,9 +267,13 @@ impl Panel {
                 .gap(px(10.))
                 .px(px(5.))
                 .child(
-                    paragraph("需要在登录前检测设备？请在「保护」中配置开机登录。")
-                        .text_size(px(12.))
-                        .flex_1(),
+                    paragraph(if o.supports_unlock_only {
+                        "在「保护与登录」中可选择仅自动解锁，开机登录需单独配置。"
+                    } else {
+                        "需要在登录前检测设备？请在「保护」中配置开机登录。"
+                    })
+                    .text_size(px(12.))
+                    .flex_1(),
                 )
                 .child(button(cx, "@protection", "保护与登录", true))
                 .child(button(cx, "@help", "使用帮助", true)),
@@ -399,7 +405,7 @@ impl Panel {
         let edit = s.valid_device() && !o.calibrating;
         let mut modes = segments();
         for (n, name) in [
-            (0, "仅 BLE"),
+            (0, "关闭"),
             (3, "每 3 秒"),
             (5, "每 5 秒"),
             (10, "每 10 秒"),
@@ -413,12 +419,12 @@ impl Panel {
             ));
         }
         let status = if !o.classic {
-            "此设备没有经典蓝牙端点，仅支持被动监听。".to_owned()
+            "此设备没有经典蓝牙端点，无法使用定时查询。".to_owned()
         } else if o.pace == 0 {
-            "仅监听 BLE 广播。选择查询间隔后，同时使用经典蓝牙辅助判断。".to_owned()
+            "持续监听 BLE 广播。经典蓝牙查询可检查服务响应，无法读取实时信号强度。".to_owned()
         } else {
             format!(
-                "混合检测   ·   {} {}",
+                "混合检测   ·   {} {}。查询用时不能换算为距离。",
                 o.probe,
                 o.probe_ms.map(|ms| format!("{ms} ms")).unwrap_or_default()
             )
@@ -427,17 +433,28 @@ impl Panel {
             section("信号阈值 · dBm","\u{e701}")
                 .child(self.threshold(cx,true))
                 .child(self.threshold(cx,false))
-                .child(paragraph("坐在桌前就误锁时，调低离开阈值。回到桌前确认太慢时，调低返回阈值。两者至少相差 5 dB。"))
+                .child(paragraph("两项至少相差 5 dB。调低返回阈值会扩大解锁范围，请留意隔墙误解锁。"))
                 .child(row().gap(px(8.)).child(button(cx,"reset","恢复基线阈值",edit))
                     .child(button(cx,"@learning","可选校准",true))),
             section("判定时间与次数","\u{e823}")
                 .child(stepper(cx,"leave_s","无信号延时 · 秒",o.leave_s,5,60,edit))
-                .child(stepper(cx,"unlock_s","返回确认延时 · 秒",o.unlock_s,0,5,edit))
+                .child(stepper(cx,"unlock_s","常规返回延时 · 秒",o.unlock_s,0,5,edit))
                 .child(stepper(cx,"window_s","返回信号有效期 · 秒",o.window_s,6,30,edit))
-                .child(stepper(cx,"hits","返回达标次数",o.hits,1,5,edit))))
+                .child(stepper(cx,"hits","返回达标次数",o.hits,1,5,edit))
+                .child(paragraph("默认 2 次、3 秒。仅监听 BLE 且开启返回阈值自动学习时，稳定强信号可提前确认自动解锁。"))))
             .child(section("检测方式","\u{e702}")
                 .child(row().justify_between().child(label("经典蓝牙查询",13.,INK)).child(modes))
-                .child(paragraph(status)))
+                .child(paragraph(status))
+                .when_some(o.connection_lock, |d, checked| {
+                    let action = if checked { "link:off" } else { "link:on" };
+                    d.child(divider())
+                        .child(toggle(cx, &format!("@ask/{action}"), "连接辅助锁屏", checked, s.can_request(action)))
+                        .child(paragraph(if s.unlock_only_selected() {
+                            "当前仅自动解锁。已保留连接辅助锁屏设置，重新开启自动锁屏后生效。仅凭重新连接无法解锁。"
+                        } else {
+                            "仅对当前设备生效。本轮检测一直收不到 BLE 广播时，先确认设备与电脑稳定连接，再根据持续断开判断离开。连接距离过远可能延迟锁屏，重新连接不能单独解锁。"
+                        }))
+                }))
     }
 
     fn help(&self, cx: &mut Context<Self>) -> Div {
@@ -445,7 +462,10 @@ impl Panel {
             section("检测与保护","\u{e72e}")
                 .child(paragraph("「在场」表示手机信号达到附近条件。请在「保护与登录」页核对系统保护是否已启用，具体状态以实时说明为准。"))
                 .child(paragraph("先选择手机并观察日常信号，确认熄屏后仍能收到广播。使用「保护与登录」页选择登录方式，再核对设备并确认。"))
-                .child(paragraph("旧版正在执行保护时，请先在旧版主动停止。手动锁屏后，使用 Windows 登录选项返回桌面。"))
+                .child(paragraph("旧版正在执行保护时，请先在旧版主动停止。开启自动锁屏时，手动锁定后仍需自行登录。"))
+                .when(self.state.options.supports_unlock_only, |d| {
+                    d.child(paragraph("选「仅自动解锁」后，LockMe 不会锁屏。先让设备在场，再按 Win + L 或由 Windows 锁屏。设备离开再返回时，主动模式会尝试亮屏解锁，亮屏模式在熄屏时等你亮屏。"))
+                })
                 .child(row().gap(px(10.)).child(button(cx,"@protection","保护与授权",true))
                     .child(button(cx,"@rules","判定参数",true))),
             section("Windows 登录","\u{e8d7}")
@@ -453,6 +473,12 @@ impl Panel {
                 .child(paragraph("本面板不接收密码或 PIN。授权在单独的本机界面中完成。如组件不可用，请继续使用 Windows 原生登录方式。"))
                 .child(paragraph("手机在附近不能证明本人在电脑前。隔墙强信号、遗留手机等情况都有误解锁风险。请始终保留手动登录途径。"))
                 .child(row().child(button(cx,"help","打开使用指南",!self.demo)))))
+            .child(section("多设备检测","\u{e772}")
+                .child(paragraph("在「设备」中点「加入检测」，可同时监测手机、手表等配对设备。点设备名称查看详情，调整它的参数。锁屏和解锁条件分别选择，主设备可随时更换。"))
+                .when(self.state.options.connection_lock.is_some(), |d| {
+                    d.child(paragraph("点「配对新设备」进入 Windows 蓝牙设置。设备列表分别显示与电脑的连接状态和最近收到的 BLE 广播强度。没有广播时，可在该设备的「判定参数」中开启连接辅助锁屏。仅靠蓝牙连接无法自动解锁。"))
+                })
+                .child(paragraph("新设备默认不参与解锁。请仅为随身携带的设备开启「允许解锁」。自动解锁需要符合条件的设备离开后再返回。开机登录仍由初始设备的授权决定。")))
             .child(section("记录与学习","\u{e9d9}")
                 .child(paragraph("自动学习按设备分别积累信号样本。走动测试可分别标记离开和回来。若想快速估算两个阈值，可选用 75 秒信号校准。"))
                 .child(paragraph("登录后自动运行和开机登录是两个独立选项。关闭面板可以减少界面资源占用，右键托盘图标可退出后台。")))

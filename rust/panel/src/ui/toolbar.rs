@@ -59,7 +59,13 @@ impl Panel {
             .tooltip(move |_, cx| cx.new(|_| Hint(page.name().to_owned())).into())
             .child(icon(glyph, color).text_size(px(16.)))
             .when_some(caption, |d, name| {
-                d.px(px(9.)).child(label(name, 13., color))
+                let count = self.state.options.members.len();
+                let caption = if page == Page::Devices && count > 1 {
+                    format!("设备 · {count}")
+                } else {
+                    name.to_owned()
+                };
+                d.px(px(9.)).child(label(caption, 13., color))
             })
     }
 

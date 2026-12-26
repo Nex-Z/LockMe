@@ -19,6 +19,7 @@ fn device() -> Device {
         id: format!("{:X}", Sha256::digest(addresses[0].to_le_bytes())),
         name: "Synthetic Device".into(),
         classic: Some(addresses[0]),
+        connected: None,
         addresses,
     }
 }
